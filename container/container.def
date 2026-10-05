@@ -1,57 +1,134 @@
 Bootstrap: docker
-From: ubuntu:26.04
+# python:3.12.13-slim-bookworm, linux/amd64 manifest, pinned by digest (a tag can move; a digest cannot).
+From: python@sha256:6e13e65c55e33adf203d77ee371cf8bf5d81bd4902ef07565721f46bf44917af
+
+# ---------------------------------------------------------------------------------------------
+# GRETA -- reproducible environment, resolved and installed on the server at build time.
+#
+# Build (from greta/):  singularity build greta.sif container/container.def
+# Run   (from greta/):  singularity run --bind .:/greta greta.sif --distance elastic --clustering kmedoids --n-jobs 8
+#
+# The image holds the environment only; the greta/ folder (code, mouse_hair/ data,
+# resources/go/, output/) is bound at /greta when running.
+#
+# Reproducibility:
+#   * base image pinned by digest (linux/amd64); Debian packages from snapshot.debian.org at a
+#     fixed date;
+#   * direct Python dependencies pinned to exact versions (container/requirements.txt); the
+#     transitive ones are resolved by a pinned uv with --exclude-newer, so only releases published
+#     before GRETA_EXCLUDE_NEWER are considered and every build resolves to the same set;
+#   * wheels only, except sorted-nearest (a pyranges dependency without a Python 3.12 wheel),
+#     whose build dependencies obey the same cutoff;
+#   * pygagam pinned by URL and sha256;
+#   * the resolved environment is frozen into the image (/opt/greta-env/environment.txt);
+#   * fixed runtime environment: hash seed, single-threaded BLAS (parallelism comes from
+#     --n-jobs), no user site-packages from $HOME, UTC, C.UTF-8.
+# ---------------------------------------------------------------------------------------------
+
+%labels
+    org.opencontainers.image.title       GRETA
+    org.opencontainers.image.description Geometric regulatory trajectories: within-lineage portrait clustering
+    base.image                           python:3.12.13-slim-bookworm@sha256:6e13e65c55e33adf203d77ee371cf8bf5d81bd4902ef07565721f46bf44917af
+    debian.snapshot                      20261001T000000Z
+    python.exclude_newer                 2026-10-02T00:00:00Z
+
+%help
+    GRETA within-lineage clustering and GO enrichment (environment only).
+
+    Bind the greta/ folder at /greta (from greta/: --bind .:/greta). Code, data, GO files and
+    outputs are read from and written to that folder.
+
+    Apps:
+        singularity run --bind .:/greta greta.sif [run_experiment.py options]      full experiment (S0-S9)
+        singularity run --app enrichment --bind .:/greta greta.sif <run folder>    GO enrichment of a run
+        singularity run --app s0 --bind .:/greta greta.sif [--rebuild]             input MuData only
+        singularity run --app checks --bind .:/greta greta.sif [check names]       synthetic checks
+        singularity run --app versions greta.sif                                    installed packages
+
+%files
+    container/requirements.txt       /opt/greta-env/requirements.txt
+    container/container.def          /opt/greta-env/container.def
 
 %environment
-        export PETSC_DIR=/petsc
-        export PETSC_ARCH=arch-linux-c-debug
-        export SLEPC_DIR=/slepc
-        export PATH=/usr/local/bin:$PATH
-        export PYTHONPATH=/scvemo:$PYTHONPATH
-        export LC_ALL=C.UTF-8
-        export LANG=C.UTF-8
+    export LC_ALL=C.UTF-8
+    export LANG=C.UTF-8
+    export TZ=UTC
+    export PYTHONNOUSERSITE=1
+    export PYTHONHASHSEED=0
+    export PYTHONDONTWRITEBYTECODE=1
+    export PYTHONPATH=/greta
+    export MPLBACKEND=Agg
+    export MPLCONFIGDIR=/tmp/greta-matplotlib
+    export NUMBA_CACHE_DIR=/tmp/greta-numba
+    export OMP_NUM_THREADS=1
+    export OPENBLAS_NUM_THREADS=1
+    export MKL_NUM_THREADS=1
+    export GRETA_HOME=/greta
 
-%files  
-        container/requirements.txt /requirements.txt
+%post
+    set -eux
+    export DEBIAN_FRONTEND=noninteractive
+    export PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1 PYTHONNOUSERSITE=1
+    export GRETA_EXCLUDE_NEWER=2026-10-02T00:00:00Z
+    export UV_NO_CACHE=1
 
-%post   
-        export DEBIAN_FRONTEND=noninteractive
+    # Debian packages from a fixed snapshot: a C compiler for the sorted-nearest build, removed afterwards
+    rm -f /etc/apt/sources.list.d/debian.sources
+    printf '%s\n' \
+        "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/20261001T000000Z bookworm main" \
+        "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/20261001T000000Z bookworm-security main" \
+        > /etc/apt/sources.list
+    apt-get -o Acquire::Retries=5 update
+    apt-get install -y --no-install-recommends gcc libc6-dev
 
-        apt-get update && apt-get install -y --no-install-recommends \
-        git \
-        python3 \
-        python3-dev \
-        python3-pip \
-        make \
-        build-essential \
-        gfortran \
-        curl \
-        wget \
-        ca-certificates \
-        cmake \
-        libigraph-dev \
-        liblapack-dev \
-        libblas-dev \
-        && rm -rf /var/lib/apt/lists/*
+    # resolver, pinned
+    python -m pip install "uv==0.8.0"
 
-        python3 -m pip install --break-system-packages \
-                                                "setuptools<81" \
-                                                "setuptools_scm<9" \
-                                                wheel \
-                                                "Cython>=3.0,<3.1" \
-                                                "numpy==2.5.2"
+    # direct dependencies at exact versions; transitive ones fixed by the publication cutoff
+    uv pip install --system --python /usr/local/bin/python \
+        --exclude-newer "${GRETA_EXCLUDE_NEWER}" \
+        --only-binary :all: --no-binary sorted-nearest --no-binary connection-pool \
+        -r /opt/greta-env/requirements.txt
 
-        python3 -m pip install --break-system-packages anndata==0.12.19
-        python3 -m pip install --break-system-packages loompy==3.0.8
-        python3 -m pip install --break-system-packages mudata==0.4.1
-        python3 -m pip install --break-system-packages muon==0.1.9
-        python3 -m pip install --break-system-packages pandas==2.3.3
-        python3 -m pip install --break-system-packages scipy==1.16.3
+    # pygagam: TestPyPI only, pinned by sha256, without its numpy<2 declaration
+    uv pip install --system --python /usr/local/bin/python --no-deps \
+        "pygagam @ https://test-files.pythonhosted.org/packages/66/e9/049aaea1f0adcf15a38916d7f0ca3c0b6ff75856be32745a2caffa4bc1ba/pygagam-0.3.0-py3-none-any.whl#sha256=52480e77ac73098dd9f4997d05b015245582ad11e688d8026a79e0349babe58b"
 
-        python3 -m pip install --break-system-packages --no-deps \
-        --index-url https://test.pypi.org/simple/ \
-        pygagam
+    apt-get purge -y gcc libc6-dev
+    apt-get autoremove -y
+    rm -rf /var/lib/apt/lists/*
 
-        python3 -m pip install --break-system-packages \
-        "circe-py>=0.4" leidenalg pyranges requests "scanpy>=1.10" \
-        "scikit-learn>=1.3" session-info2 umap-learn
+    # every module the code imports must load
+    python -c "import numpy, scipy, pandas, anndata, mudata, sklearn, matplotlib, plotly, joblib, pygam, \
+numba, fdasrsf, kmedoids, leidenalg, igraph, tslearn, goatools, scanpy, pyranges, circe, pygagam"
 
+    # mount point for the bound greta/ folder
+    mkdir -p /greta
+
+    # provenance of the environment, written into the image
+    uv pip freeze --system --python /usr/local/bin/python > /opt/greta-env/environment.txt
+    python --version > /opt/greta-env/python.txt
+    echo "exclude-newer ${GRETA_EXCLUDE_NEWER}" >> /opt/greta-env/python.txt
+    (cd /opt/greta-env && sha256sum requirements.txt container.def environment.txt) > /opt/greta-env/MANIFEST.sha256
+
+%runscript
+    exec python /greta/run_experiment.py "$@"
+
+%apprun enrichment
+    exec python /greta/enrichment.py "$@"
+
+%apprun s0
+    exec python /greta/obtain_matrices.py "$@"
+
+%apprun checks
+    cd /tmp && exec python /greta/checks.py "$@"
+
+%apprun versions
+    cat /opt/greta-env/python.txt /opt/greta-env/environment.txt
+    echo
+    cat /opt/greta-env/MANIFEST.sha256
+
+%test
+    # the code is not in the image: check that every module it imports loads
+    python -c "import numpy, scipy, pandas, anndata, mudata, sklearn, matplotlib, plotly, joblib, pygam, \
+numba, fdasrsf, kmedoids, leidenalg, igraph, tslearn, goatools, scanpy, pyranges, circe, pygagam"
