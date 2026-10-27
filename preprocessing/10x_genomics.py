@@ -766,7 +766,7 @@ def run(stage: str = "all", cfg: dict = CFG) -> None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser()
     parser.add_argument("--stage", default="all", choices=list(STAGES) + ["all"],
                         help="stage to run (default: all)")
     parser.add_argument("--n-jobs", type=int, default=CFG["n_jobs"],
