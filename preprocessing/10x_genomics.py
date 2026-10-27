@@ -1,53 +1,3 @@
-"""\
-S0 for the 10x Genomics embryonic mouse brain (E18, fresh) multiome.
-
-Turns the Cell Ranger ARC 2.0.0 ``filtered_feature_bc_matrix`` into the two
-signals GRETA consumes --- log-normalised expression and GAGAM promoter /
-distal accessibility --- with the cell annotations MultiVelo published for this
-dataset.
-
-The pipeline is a chain of stages, each reading the previous stage's ``.h5ad``
-from ``OUT`` and writing its own, so an expensive stage can be resumed on a
-batch system without repeating the cheap ones:
-
-===========  ==========================  =========================================
-stage        reads                       writes
-===========  ==========================  =========================================
-``load``     10x matrix, annotations     ``rna_raw.h5ad``, ``atac_raw.h5ad``
-``rna``      ``rna_raw.h5ad``            ``rna.h5ad``
-``atac``     ``atac_raw.h5ad``, ``rna``  ``atac_peaks.h5ad``
-``annotate`` ``atac_peaks.h5ad``         ``atac_annot.h5ad``
-``gagam``    ``atac_annot.h5ad``         ``gagam_PDA.h5ad``, ``promoter_pairs.csv``
-``check``    ``rna.h5ad``, ``gagam_PDA`` (figure only)
-``markers``  ``rna.h5ad``                ``marker_check.png``, ``marker_scores.csv``
-===========  ==========================  =========================================
-
-Each stage also writes one diagnostic figure to ``OUT``.
-
-Notes
------
-The cell annotations were produced by MultiVelo on the **1.0.0** release of this
-dataset, while ``data/10x_genomics/download_data.sh`` pins **2.0.0**. Barcodes
-transfer almost completely between the two releases, but the peak set does not:
-the peaks used here are Cell Ranger ARC 2.0.0's, not MultiVelo's.
-
-Gene models come from the same NCBI GRCm38.p6 GTF used for the SHARE-seq skin
-data, so gene identity is shared across the two datasets. The 10x reference is
-GENCODE-derived, so its symbols and the GTF's symbols are not identical; the
-``check`` stage measures the overlap rather than assuming it.
-
-Run
----
-Locally::
-
-    greta/.venv/bin/python preprocessing/10x_genomics.py --stage all --n-jobs 8
-
-In the container, with ``greta/`` bound at ``/greta``::
-
-    singularity exec --bind .:/greta greta.sif \\
-        python /greta/preprocessing/10x_genomics.py --stage all --n-jobs 8
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -787,7 +737,7 @@ def _markers(cfg: dict = CFG) -> None:
 
 
 STAGES = {"load": _load, "rna": _rna, "atac": _atac,
-          "annotate": _annotate, "gagam": _gagam, "check": _check,
+          "annotate": _annotate, "gagam": _gagam, 
           "markers": _markers}
 
 
