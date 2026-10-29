@@ -42,7 +42,9 @@ def _embed(cfg: dict = CFG) -> None:
     """
     rna = tu.read_h5ad("rna.h5ad", cfg)
 
-    sc.pp.highly_variable_genes(rna, n_top_genes=cfg["n_top_genes"], layer = "counts")
+    # seurat_v3 models raw counts; the default "seurat" flavor expects log data
+    sc.pp.highly_variable_genes(rna, n_top_genes=cfg["n_top_genes"],
+                                flavor="seurat_v3", layer="counts")
     tu.log(f"highly variable genes: {int(rna.var['highly_variable'].sum())}")
 
     sc.pp.pca(rna, n_comps=cfg["n_pcs"], use_highly_variable=True, random_state=SEED)
