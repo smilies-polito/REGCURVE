@@ -7,7 +7,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import scanpy as sc
 
-import ti_utils as tu
+from . import ti_utils as tu
 
 CFG = dict(
     tu.BASE_CFG,
@@ -154,7 +154,7 @@ def run(stage: str = "all", cfg: dict = CFG) -> None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
+    parser = argparse.ArgumentParser()
     parser.add_argument("--stage", default="all", choices=list(STAGES) + ["all"])
     parser.add_argument("--out", type=str, default=None,
                         help=f"output folder (default: {tu.OUT})")
