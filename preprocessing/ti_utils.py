@@ -31,6 +31,18 @@ BASE_CFG = dict(
     one_hot_threshold=0.95,
 )
 
+# Known markers of the progenitor state each dataset's trajectory starts from,
+# used to score cells of the root cell type. Keys are the dataset names
+# accepted by ``ti_embed.py --dataset``.
+ROOT_MARKERS = {
+    # radial glia + cycling progenitors, E18 mouse cortex
+    "10x_genomics": ["Sox2", "Pax6", "Hes5", "Fabp7", "Slc1a3", "Mki67", "Top2a", "Ccnd2"],
+    # transit-amplifying cells of the hair follicle. Lef1, listed in the
+    # preprocessing TAC panel, is left out: on this data it peaks in Hair Shaft,
+    # not in the TACs (share_seq_notes.md, marker check).
+    "share_seq": ["Shh", "Mki67", "Top2a", "Ccnd1"],
+}
+
 OKABE_ITO = ["#E69F00", "#56B4E9", "#009E73", "#D55E00",
              "#0072B2", "#CC79A7", "#F0E442", "#000000"]
 GREY = "#9A9A9A"
@@ -211,13 +223,14 @@ def celltype_colors(cfg: dict) -> dict[str, str]:
 
 
 def scatter_embedding(ax, adata, color, *, cmap="viridis", title="", key="X_umap",
-                      categorical=False, cfg: dict = BASE_CFG, s=4):
+                      categorical=False, cfg: dict = BASE_CFG, s=4,
+                      celltype_key: str = "celltype"):
     xy = adata.obsm[key]
     im = None
     if categorical:
         cols = celltype_colors(cfg)
         for c in cfg["celltype_order"]:
-            m = (adata.obs["celltype"].astype(str) == c).to_numpy()
+            m = (adata.obs[celltype_key].astype(str) == c).to_numpy()
             if m.any():
                 ax.scatter(xy[m, 0], xy[m, 1], s=s, c=cols[c], linewidths=0,
                            label=f"{c} ({int(m.sum())})", rasterized=True)
