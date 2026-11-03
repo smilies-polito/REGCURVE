@@ -13,24 +13,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-SEED = 42
-
-GRETA_HOME = os.getcwd()
-OUT = os.path.join(GRETA_HOME, "output", "10x_genomics")
-
-BASE_CFG = dict(
-    out=OUT,
-    celltype_order=("RG, Astro, OPC", "IPC", "V-SVZ", "Deeper Layer", "Upper Layer"),
-    progenitor_celltypes=("RG, Astro, OPC", "IPC"),
-    # checked against the tools' terminal states and reported; never used to select them
-    expected_terminal_celltypes=("Deeper Layer", "Upper Layer"),
-    # the one choice the tools cannot make on this data (single timepoint, no
-    # velocity): how many fates there are. Which cells are terminal is left to
-    # each tool.
-    n_lineages=2,
-    one_hot_threshold=0.95,
-)
-
 # Known markers of the progenitor state each dataset's trajectory starts from,
 # used to score cells of the root cell type. Keys are the dataset names
 # accepted by ``ti_embed.py --dataset``.
@@ -107,10 +89,22 @@ def read_root(cfg: dict) -> dict:
         return json.load(fh)
 
 
+STATE_KINDS = ("initial", "intermediate", "terminal")
+
+
+def _json_default(x):
+    """Make numpy scalars and arrays JSON-serialisable."""
+    if isinstance(x, np.generic):
+        return x.item()
+    if isinstance(x, np.ndarray):
+        return x.tolist()
+    raise TypeError(f"{type(x).__name__} is not JSON serialisable")
+
+
 def write_tool_outputs(tool: str, pseudotime: pd.Series, membership: pd.DataFrame,
-                       terminals: pd.Series, cfg: dict) -> None:
+                       states: pd.DataFrame, params: dict, cfg: dict) -> None:
     """
-    Write a tool's pseudotime, membership and terminal cells.
+    Write the S1 outputs of a trajectory-inference tool.
 
     Parameters
     ----------
@@ -119,11 +113,21 @@ def write_tool_outputs(tool: str, pseudotime: pd.Series, membership: pd.DataFram
     pseudotime
         Pseudotime per cell, indexed by barcode.
     membership
-        Cells x lineages membership matrix W, indexed by barcode.
-    terminals
-        Lineage label per terminal cell, indexed by barcode.
+        Cells x lineages fate probabilities W, indexed by barcode; columns are
+        the terminal-state (lineage) labels.
+    states
+        One row per (cell, state): columns ``barcode``, ``kind`` (one of
+        `STATE_KINDS`) and ``state`` (label). A cell may appear under several
+        kinds but at most once per kind.
+    params
+        Parameters and provenance of the run, written as JSON.
     cfg
-        Configuration dictionary.
+        Configuration dictionary; files go to ``cfg["out"]``.
+
+    Returns
+    -------
+    Nothing. Writes ``pseudotime_<tool>.csv``, ``membership_<tool>.csv``,
+    ``states_<tool>.csv`` and ``ti_<tool>.json``.
     """
     if not pseudotime.index.equals(membership.index):
         raise ValueError(f"{tool}: pseudotime and membership index different cells")
@@ -133,24 +137,53 @@ def write_tool_outputs(tool: str, pseudotime: pd.Series, membership: pd.DataFram
         raise ValueError(f"{tool}: membership has missing values")
     if not membership.columns.is_unique:
         raise ValueError(f"{tool}: lineage labels are not unique: {list(membership.columns)}")
-    missing = set(terminals.unique()) ^ set(membership.columns)
+    states = states[["barcode", "kind", "state"]].astype(str).reset_index(drop=True)
+    bad_kind = sorted(set(states["kind"]) - set(STATE_KINDS))
+    if bad_kind:
+        raise ValueError(f"{tool}: unknown state kinds {bad_kind}")
+    if states.duplicated(["barcode", "kind"]).any():
+        raise ValueError(f"{tool}: a cell is assigned to two states of the same kind")
+    unknown = sorted(set(states["barcode"]) - set(pseudotime.index.astype(str)))
+    if unknown:
+        raise ValueError(f"{tool}: {len(unknown)} state cells are not in the pseudotime index")
+    term = set(states.loc[states["kind"] == "terminal", "state"])
+    missing = term ^ set(membership.columns.astype(str))
     if missing:
-        raise ValueError(f"{tool}: terminal labels and membership columns differ: {sorted(missing)}")
-    pseudotime.to_csv(os.path.join(cfg["out"], f"pseudotime_{tool}.csv"), header=False)
-    membership.to_csv(os.path.join(cfg["out"], f"membership_{tool}.csv"))
-    terminals.rename("lineage").to_csv(os.path.join(cfg["out"], f"terminals_{tool}.csv"),
-                                       index_label="barcode")
-    log(f"wrote pseudotime_{tool}.csv, membership_{tool}.csv, terminals_{tool}.csv")
+        raise ValueError(f"{tool}: terminal states and membership columns differ: {sorted(missing)}")
 
-
-def read_tool_outputs(tool: str, cfg: dict) -> tuple[pd.Series, pd.DataFrame, pd.Series]:
-    """Read a tool's pseudotime, membership and terminal cells back from ``cfg['out']``."""
     out = cfg["out"]
-    p = pd.read_csv(os.path.join(out, f"pseudotime_{tool}.csv"), index_col=0, header=None).iloc[:, 0]
-    m = pd.read_csv(os.path.join(out, f"membership_{tool}.csv"), index_col=0, header=0)
-    t = pd.read_csv(os.path.join(out, f"terminals_{tool}.csv"), index_col=0).iloc[:, 0]
-    p.index, m.index, t.index = p.index.astype(str), m.index.astype(str), t.index.astype(str)
-    return p, m, t
+    pseudotime.to_csv(os.path.join(out, f"pseudotime_{tool}.csv"), header=False)
+    membership.to_csv(os.path.join(out, f"membership_{tool}.csv"))
+    states.to_csv(os.path.join(out, f"states_{tool}.csv"), index=False)
+    with open(os.path.join(out, f"ti_{tool}.json"), "w") as fh:
+        json.dump(params, fh, indent=2, default=_json_default)
+    counts = states.groupby("kind")["state"].nunique().to_dict()
+    log(f"wrote pseudotime_{tool}.csv, membership_{tool}.csv, states_{tool}.csv "
+        f"({counts}), ti_{tool}.json")
+
+
+def read_tool_outputs(tool: str, out: str) -> tuple[pd.Series, pd.DataFrame, pd.DataFrame, dict]:
+    """Read back what `write_tool_outputs` wrote: pseudotime, membership, states, params."""
+    def path(name):
+        f = os.path.join(out, name)
+        if not os.path.exists(f):
+            raise FileNotFoundError(f"{f} is missing --- run ti_{tool}.py first")
+        return f
+    p = pd.read_csv(path(f"pseudotime_{tool}.csv"), index_col=0, header=None).iloc[:, 0]
+    m = pd.read_csv(path(f"membership_{tool}.csv"), index_col=0, header=0)
+    st = pd.read_csv(path(f"states_{tool}.csv"), dtype=str)
+    with open(path(f"ti_{tool}.json")) as fh:
+        params = json.load(fh)
+    p.index, m.index = p.index.astype(str), m.index.astype(str)
+    return p, m, st, params
+
+
+def celltype_order_from_data(adata, key: str = "celltype") -> tuple[str, ...]:
+    """Cell-type labels of ``adata.obs[key]``, in category order if categorical."""
+    ct = adata.obs[key]
+    order = (list(ct.cat.categories) if hasattr(ct, "cat")
+             else sorted(ct.astype(str).unique()))
+    return tuple(str(c) for c in order)
 
 
 def label_states(groups: dict[str, list[str]], celltype: pd.Series) -> dict[str, str]:
@@ -186,20 +219,6 @@ def label_states(groups: dict[str, list[str]], celltype: pd.Series) -> dict[str,
     return labels
 
 
-def check_expected(labels, cfg: dict, tool: str) -> dict:
-    """Report expected terminal cell types that a tool did or did not recover."""
-    bases = {str(l).rsplit("_", 1)[0] if str(l).rsplit("_", 1)[-1].isdigit() else str(l)
-             for l in labels}
-    expected = set(cfg["expected_terminal_celltypes"])
-    report = dict(recovered=sorted(expected & bases), missing=sorted(expected - bases),
-                  unexpected=sorted(bases - expected))
-    for c in report["missing"]:
-        log(f"  WARNING {tool}: expected terminal type {c!r} not among the terminal states")
-    for c in report["unexpected"]:
-        log(f"  NOTE {tool}: terminal state of type {c!r} was not expected")
-    return report
-
-
 def lineage_colors(lineages, cfg: dict) -> dict[str, str]:
     """
     Assign a colourblind-safe colour to each lineage.
@@ -223,11 +242,13 @@ def celltype_colors(cfg: dict) -> dict[str, str]:
 
 
 def scatter_embedding(ax, adata, color, *, cmap="viridis", title="", key="X_umap",
-                      categorical=False, cfg: dict = BASE_CFG, s=4,
+                      categorical=False, cfg: dict | None = None, s=4,
                       celltype_key: str = "celltype"):
     xy = adata.obsm[key]
     im = None
     if categorical:
+        if cfg is None or "celltype_order" not in cfg:
+            raise ValueError("categorical scatter needs cfg['celltype_order']")
         cols = celltype_colors(cfg)
         for c in cfg["celltype_order"]:
             m = (adata.obs[celltype_key].astype(str) == c).to_numpy()
@@ -276,24 +297,27 @@ def plot_ti(adata, pseudotime: pd.Series, membership: pd.DataFrame, entropy: pd.
 
 
 def fate_summary(adata, pseudotime: pd.Series, membership: pd.DataFrame, tool: str,
-                 cfg: dict) -> pd.DataFrame:
+                 cfg: dict, celltype_key: str = "celltype") -> pd.DataFrame:
     """
     Summarise W per cell type and test it against GRETA's W contract.
 
     W must be an ancestry indicator: a progenitor keeps mass in every lineage
-    it can still reach. Two failure modes are measured, as in the former
-    ``trajectory._contract``: over-commitment (rows effectively one-hot,
+    it can still reach. Two failure modes are measured: over-commitment (rows effectively one-hot,
     ``max > one_hot_threshold``) and under-commitment (effective number of
     lineages ``exp(H)`` close to the number of lineages even in terminal cell
     types).
 
+    The one-hot fraction is computed only when ``cfg`` has
+    ``one_hot_threshold``; otherwise that column and log entry are omitted.
+
     Returns
     -------
     One row per cell type with cell count, median pseudotime, mean row max,
-    one-hot fraction, mean effective lineages and mean membership per lineage.
-    Also written to ``fate_summary_<tool>.csv``.
+    one-hot fraction (if a threshold is given), mean effective lineages and
+    mean membership per lineage (logged and plotted, not written).
     """
-    ct = adata.obs["celltype"].astype(str).reindex(membership.index)
+    thr = cfg.get("one_hot_threshold")
+    ct = adata.obs[celltype_key].astype(str).reindex(membership.index)
     order = [c for c in cfg["celltype_order"] if c in set(ct)]
     p = membership.to_numpy(dtype=float)
     rowmax = p.max(axis=1)
@@ -303,27 +327,31 @@ def fate_summary(adata, pseudotime: pd.Series, membership: pd.DataFrame, tool: s
     rows = []
     for c in order:
         m = (ct == c).to_numpy()
-        rows.append(dict(
+        row = dict(
             celltype=c, n_cells=int(m.sum()),
             median_pseudotime=float(np.median(pseudotime.loc[membership.index].to_numpy()[m])),
-            mean_rowmax=float(rowmax[m].mean()),
-            frac_one_hot=float((rowmax[m] > cfg["one_hot_threshold"]).mean()),
-            mean_eff_lineages=float(eff[m].mean()),
-            **{f"mean_{lin}": float(p[m, i].mean()) for i, lin in enumerate(membership.columns)}))
+            mean_rowmax=float(rowmax[m].mean()))
+        if thr is not None:
+            row["frac_one_hot"] = float((rowmax[m] > thr).mean())
+        row["mean_eff_lineages"] = float(eff[m].mean())
+        row.update({f"mean_{lin}": float(p[m, i].mean()) for i, lin in enumerate(membership.columns)})
+        rows.append(row)
     tab = pd.DataFrame(rows)
-    tab.to_csv(os.path.join(cfg["out"], f"fate_summary_{tool}.csv"), index=False)
     prog = ct.isin(cfg["progenitor_celltypes"]).to_numpy()
-    log(f"{tool}: progenitor trunk ({int(prog.sum())} cells) mean effective lineages "
-        f"{eff[prog].mean():.3f} of {p.shape[1]}, one-hot fraction "
-        f"{float((rowmax[prog] > cfg['one_hot_threshold']).mean()):.1%}")
+    msg = (f"{tool}: progenitor trunk ({int(prog.sum())} cells) mean effective lineages "
+           f"{eff[prog].mean():.3f} of {p.shape[1]}")
+    if thr is not None:
+        msg += f", one-hot fraction {float((rowmax[prog] > thr).mean()):.1%}"
+    log(msg)
     log(f"{tool} fate summary:\n" + tab.round(3).to_string(index=False))
     return tab
 
 
 def plot_fate_summary(adata, pseudotime: pd.Series, membership: pd.DataFrame,
-                      tab: pd.DataFrame, tool: str, cfg: dict):
+                      tab: pd.DataFrame, tool: str, cfg: dict,
+                      celltype_key: str = "celltype"):
     """Pseudotime per cell type, effective lineages per cell type, mean W per cell type."""
-    ct = adata.obs["celltype"].astype(str).reindex(membership.index)
+    ct = adata.obs[celltype_key].astype(str).reindex(membership.index)
     order = list(tab["celltype"])
     x = np.arange(len(order))
     fig, axes = plt.subplots(1, 3, figsize=(10.5, 3.2))
@@ -369,79 +397,3 @@ def plot_fate_summary(adata, pseudotime: pd.Series, membership: pd.DataFrame,
     ax.set_title("mean W per cell type")
     panel_letter(ax, "c")
     return fig
-
-
-def assemble(tool: str, provenance: dict, cfg: dict) -> str:
-    """
-    Build the GRETA input MuData for one trajectory-inference tool.
-
-    Modalities are ``R`` (log-normalised expression from ``rna.h5ad``) and
-    ``P`` / ``D`` (promoter / distal activity layers of ``gagam_PDA.h5ad``),
-    on the genes shared by both. The GAGAM ``.X`` is not read: it holds
-    ``log1p(P) + log1p(D)``, which is not a total activity.
-
-    Adds ``obs['pseudotime']``, ``obs['celltype']``, a sparse categorical
-    ``obs['terminal_state']`` (terminal cells labelled, others null),
-    ``obsm['membership']``, ``obsm['X_umap']``, ``uns['lineages']``,
-    ``uns['terminal_states']`` (colours) and ``uns['greta_ti']`` (provenance).
-
-    Returns
-    -------
-    Path of the written ``greta_input_<tool>.h5mu``.
-    """
-    import mudata as md
-    from scipy.sparse import csr_matrix, issparse
-
-    rna_full = read_h5ad("rna.h5ad", cfg)
-    emb = read_h5ad("rna_embedded.h5ad", cfg)
-    gag = read_h5ad("gagam_PDA.h5ad", cfg)
-    ptime, W, terminals = read_tool_outputs(tool, cfg)
-
-    genes = pd.Index(sorted(set(rna_full.var_names.astype(str)) & set(gag.var_names.astype(str))))
-    log(f"genes: RNA {rna_full.n_vars}, GAGAM {gag.n_vars}, shared {len(genes)}")
-    if len(genes) == 0:
-        raise ValueError("expression and GAGAM share no gene names")
-
-    cells = rna_full.obs_names.astype(str)
-    for name, idx in (("GAGAM", gag.obs_names.astype(str)), ("embedding", emb.obs_names.astype(str)),
-                      ("pseudotime", ptime.index), ("membership", W.index)):
-        missing = ~cells.isin(idx)
-        if missing.any():
-            log(f"  {tool}/{name}: dropping {int(missing.sum())} cells absent there")
-        cells = cells[~missing]
-
-    r = rna_full[cells, genes]
-    g = gag[cells, genes]
-    mods = {"R": ad.AnnData(X=(r.X.tocsr() if issparse(r.X) else csr_matrix(r.X)),
-                            obs=r.obs.copy(), var=r.var.copy())}
-    for key in ("P", "D"):
-        mods[key] = ad.AnnData(X=csr_matrix(g.layers[key]), obs=g.obs.copy(), var=g.var.copy())
-
-    mdata = md.MuData(mods)
-    names = mdata.obs_names
-    wm = W.loc[names].astype(np.float64)
-    lineages = list(wm.columns.astype(str))
-    mdata.obs["pseudotime"] = ptime.loc[names].to_numpy(dtype=np.float64)
-    mdata.obs["celltype"] = r.obs["celltype"].loc[names].to_numpy()
-    ts = terminals.reindex(names)
-    mdata.obs["terminal_state"] = pd.Categorical(ts.to_numpy(), categories=lineages)
-    unobserved = [l for l in lineages if not (ts == l).any()]
-    if unobserved:
-        raise ValueError(f"{tool}: lineages with no terminal cell among assembled cells: {unobserved}")
-    mdata.obsm["membership"] = wm
-    mdata.obsm["X_umap"] = np.asarray(emb[names].obsm["X_umap"], dtype=np.float64)
-    mdata.uns["lineages"] = lineages
-    mdata.uns["terminal_states"] = lineage_colors(lineages, cfg)
-    mdata.uns["greta_gagam"] = dict(gag.uns.get("greta_gagam", {}))
-    mdata.uns["greta_transform"] = str(gag.uns.get("greta_transform",
-                                                   "P, D = log1p(raw / size_factor)"))
-    mdata.uns["greta_ti"] = {"tool": tool, **provenance}
-
-    path = os.path.join(cfg["out"], f"greta_input_{tool}.h5mu")
-    mdata.write(path)
-    log(f"wrote {path}")
-    for k, v in mdata.mod.items():
-        log(f"  mod[{k}] {v.shape}")
-    log(f"  lineages {lineages}; terminal cells per lineage "
-        f"{mdata.obs['terminal_state'].value_counts().to_dict()}")
-    return path
