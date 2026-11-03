@@ -166,23 +166,15 @@ def _plot_root(rna, root: str, cfg: dict):
     fig, axes = plt.subplots(1, 2, figsize=(7.0, 3.1))
     ax = axes[0]
     tu.scatter_embedding(ax, rna, None, categorical=True, cfg=pcfg, celltype_key=key, s=3)
-    _mark_root(ax, rna, root, label=f"root ({root})")
-    ax.legend(loc="lower left", fontsize=6, frameon=False, handletextpad=0.3)
+    tu.mark_cells(ax, rna, [root], marker="*", s=120)
     tu.panel_letter(ax, "a")
     ax = axes[1]
     im = tu.scatter_embedding(ax, rna, rna.obs["root_score"].to_numpy(), cmap="magma",
                               title="progenitor marker score", cfg=pcfg)
-    _mark_root(ax, rna, root)
     fig.colorbar(im, ax=ax, fraction=0.046)
     tu.panel_letter(ax, "b")
     return fig
 
-
-def _mark_root(ax, rna, root: str, label: str | None = None) -> None:
-    """Draw the single root cell as a large filled star above every other point."""
-    xy = rna.obsm["X_umap"][rna.obs_names.get_loc(root)]
-    ax.scatter([xy[0]], [xy[1]], s=260, marker="*", facecolor="red", edgecolor="black",
-               linewidths=0.8, zorder=10, label=label)
 
 
 STAGES = {"embed": _embed, "root": _root}
