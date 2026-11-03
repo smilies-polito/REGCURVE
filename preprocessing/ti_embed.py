@@ -65,9 +65,11 @@ def _embed(cfg: dict) -> None:
     tu.save_fig(_plot_embedding(rna, cfg), "embedding.png", cfg)
 
 
-def _plot_embedding(rna, cfg: dict):
+def _plot_embedding(rna, cfg: dict, root: str | None = None):
     """
     UMAP coloured by annotated cell type, diffusion components 1-2, PCA scree.
+
+    With ``root`` given, the root cell is marked on the diffusion map.
 
     Cell types are taken from ``rna.obs[cfg['celltype_key']]`` in the order of
     its categories, so every annotated cell is drawn whatever the dataset.
@@ -87,6 +89,10 @@ def _plot_embedding(rna, cfg: dict):
         m = (rna.obs[key].astype(str) == c).to_numpy()
         if m.any():
             axes[1].scatter(dm[m, 1], dm[m, 2], s=4, c=cols[c], linewidths=0, rasterized=True)
+    if root is not None:
+        xy = dm[rna.obs_names.get_loc(root)]
+        axes[1].scatter([xy[1]], [xy[2]], s=120, marker="*", facecolor="none",
+                        edgecolor="black", linewidths=0.9)
     axes[1].set_xlabel("DC1"), axes[1].set_ylabel("DC2")
     axes[1].set_xticks([]), axes[1].set_yticks([])
     axes[1].set_title("diffusion map")
@@ -118,7 +124,8 @@ def _root(cfg: dict) -> None:
     Returns
     -------
     Nothing. Writes ``root.json`` (root cell, markers used, score
-    summary) and the figure ``root.png``.
+    summary), the figure ``root.png``, and redraws ``embedding.png`` with the
+    root marked on the diffusion map.
     """
     rna = tu.read_h5ad("rna_embedded.h5ad", cfg)
     key = cfg["celltype_key"]
@@ -155,6 +162,8 @@ def _root(cfg: dict) -> None:
     tu.write_json(payload, "root.json", cfg)
 
     tu.save_fig(_plot_root(rna, root, cfg), "root.png", cfg)
+    # redraw embedding.png now that the root is known, to mark it on the diffusion map
+    tu.save_fig(_plot_embedding(rna, cfg, root=root), "embedding.png", cfg)
 
 
 def _plot_root(rna, root: str, cfg: dict):
