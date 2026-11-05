@@ -15,7 +15,7 @@ except ImportError:              # run as a script: python preprocessing/ti_cell
 
 CELLRANK_DEFAULTS = dict(
     dpt_n_dcs=10,
-    kernel_weights=(0.8, 0.2),      # (connectivity, pseudotime)
+    kernel_weights=(0.2, 0.8),      # (connectivity, pseudotime)
     n_schur=20,
     gpcca_method="krylov",
     n_states_range=(3, 10),
