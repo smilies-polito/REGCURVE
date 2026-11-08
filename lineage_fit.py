@@ -398,8 +398,6 @@ if __name__ == "__main__":
     p.add_argument("--seed", type=int, default=d.seed,
                    help=f"seed of the permutations (default: {d.seed})")
     a = p.parse_args()
-    if a.lineage and not (a.dataset and a.tool):
-        p.error("--lineage needs --dataset and --tool")
 
     cfg = dict(n_perm=a.n_perm, n_lambda=a.n_lambda, penalty_order=a.penalty_order,
                min_basis_mass_ratio=a.min_basis_mass_ratio, max_cond_ratio=a.max_cond_ratio,
