@@ -268,8 +268,8 @@ if __name__ == "__main__":
         PygamConfig(**cfg)
     except ValueError as e:
         sys.exit(f"error: {e}")
-        try:
-            run(a.dataset, a.tool, output=a.output, n_genes=a.n_genes, **cfg)
-        except (FileNotFoundError, ValueError, KeyError) as e:
-            if explicit:
-                sys.exit(f"error: {e}")
+    try:
+        run(a.dataset, a.tool, output=a.output, n_genes=a.n_genes, **cfg)
+    except (FileNotFoundError, ValueError, KeyError) as e:
+        if explicit:
+            sys.exit(f"error: {e}")
