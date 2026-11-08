@@ -382,7 +382,6 @@ if __name__ == "__main__":
     p.add_argument("--dataset", type=str, default=None)
     p.add_argument("--tool", type=str, default=None, choices=TOOLS)
     p.add_argument("--output", type=str, default=OUTPUT)
-                   help=f"output root holding the dataset folders (default: {OUTPUT})")
     p.add_argument("--n-perm", type=int, default=d.n_perm,
                    help=f"permutations B (default: {d.n_perm})")
     p.add_argument("--n-lambda", type=int, default=d.n_lambda,
