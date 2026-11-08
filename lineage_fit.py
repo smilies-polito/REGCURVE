@@ -379,6 +379,7 @@ def run(dataset: str, tool: str, output: str = OUTPUT, **cfg) -> dict:
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
+    d = FitConfig()
     p.add_argument("--dataset", type=str, default=None)
     p.add_argument("--tool", type=str, default=None, choices=TOOLS)
     p.add_argument("--output", type=str, default=OUTPUT)
