@@ -402,8 +402,7 @@ if __name__ == "__main__":
     cfg = dict(n_perm=a.n_perm, n_lambda=a.n_lambda, penalty_order=a.penalty_order,
                min_basis_mass_ratio=a.min_basis_mass_ratio, max_cond_ratio=a.max_cond_ratio,
                seed=a.seed)
-
     try:
-        run(dataset, tool, output=a.output, **cfg)
+        run(a.dataset, a.tool, output=a.output, **cfg)
     except (FileNotFoundError, ValueError, KeyError) as e:
         sys.exit(f"error: {e}")
