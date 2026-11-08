@@ -372,7 +372,7 @@ def run(dataset: str, tool: str, output: str = OUTPUT, **cfg) -> dict:
 
     table = os.path.join(output, TABLE)
     write_table(table, pd.DataFrame(list(rows.values())), dataset, tool, TABLE_COLUMNS,
-                codes=rows.keys() if lineages else None)
+                codes=rows.keys())
     return rows
 
 
