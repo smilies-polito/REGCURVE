@@ -200,18 +200,20 @@ def table_rows(domains: dict, codes: dict, dataset: str, tool: str, timestamp: s
     return pd.DataFrame(rows, columns=TABLE_COLUMNS)
 
 
-def update_table(path, rows: pd.DataFrame, dataset: str, tool: str) -> pd.DataFrame:
+def update_table(path, rows: pd.DataFrame, dataset: str, tool: str,
+                 columns: list = TABLE_COLUMNS) -> pd.DataFrame:
     """Drop the rows of (dataset, tool), add `rows`, rewrite the whole file with one header line.
 
     Existing rows are read as text and written back unchanged. The file is never appended to,
     so the header can only appear on the first line. Written to a temporary file then renamed.
+    `columns` is the leading column order (S2's TABLE_COLUMNS by default; S3 passes its own).
     """
     if os.path.exists(path):
         old = pd.read_csv(path, sep="\t", dtype=str, keep_default_na=False)
         old = old[~((old["dataset"] == dataset) & (old["tool"] == tool))]
         table = pd.concat([old, rows.astype(object)], ignore_index=True)
-        extra = [c for c in table.columns if c not in TABLE_COLUMNS]
-        table = table[TABLE_COLUMNS + extra]
+        extra = [c for c in table.columns if c not in columns]
+        table = table[list(columns) + extra]
     else:
         table = rows
     tmp = f"{path}.tmp"

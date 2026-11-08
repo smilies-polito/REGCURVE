@@ -1,20 +1,3 @@
-"""
-Stateless helpers shared by the GRETA modules (arrays in, arrays out).
-
-Lineage domain (S2)
-    weighted_ecdf, lineage_cells, normalize_weights, effective_sample_size,
-    retained_mass, support_in_tau, lineage_adequacy, lineage_metrics
-Splines
-    bspline_knots, bspline_basis, difference_penalty
-Statistics
-    bh
-Curves
-    u_grid, resample, srvf, warp_srvf, l2_curve_norm, first_crossing, pooled_scale
-Data access
-    membership_matrix, modality_matrices, row_chunks
-
-Nothing in this module densifies a cells x genes matrix.
-"""
 from __future__ import annotations
 
 import numpy as np
@@ -23,7 +6,6 @@ from scipy import sparse
 from scipy.interpolate import BSpline
 
 
-# =========================================================================== S2
 def weighted_ecdf(tau, w=None) -> np.ndarray:
     """Mid-point weighted ECDF of `tau`; tied values share one u.
 
@@ -151,7 +133,6 @@ def lineage_metrics(tau, W, lineage_idx, cells, u, n_basis=10, beta=10.0,
     )
 
 
-# ======================================================================= splines
 def bspline_knots(n_basis: int, degree: int = 3, lo: float = 0.0, hi: float = 1.0) -> np.ndarray:
     """Clamped, uniformly spaced knot vector giving `n_basis` B-splines on [lo, hi]."""
     inner = np.linspace(lo, hi, n_basis - degree + 1)
@@ -164,13 +145,271 @@ def bspline_basis(x, knots, degree: int = 3) -> sparse.csr_matrix:
     return sparse.csr_matrix(BSpline.design_matrix(x, knots, degree))
 
 
-def difference_penalty(n_basis: int, order: int = 2) -> np.ndarray:
-    """P = D'D with D the `order`-th difference operator (Eilers & Marx)."""
-    D = np.diff(np.eye(n_basis), n=order, axis=0)
-    return D.T @ D
+def _interval_gram(knots, degree: int, deriv: int) -> np.ndarray:
+    """int_{t_degree}^{t_K} B_j^(deriv)(u) B_k^(deriv)(u) du, exact.
+
+    On each interval between distinct knots B^(deriv) is a polynomial of degree
+    `degree - deriv`, so the integrand has degree 2 (degree - deriv) and
+    Gauss-Legendre with `degree + 1 - deriv` nodes per interval integrates it exactly.
+    """
+    t = np.asarray(knots, dtype=np.float64)
+    K = len(t) - degree - 1
+    if not 0 <= deriv <= degree:
+        raise ValueError(f"derivative order must be in [0, {degree}], got {deriv}")
+    spl = BSpline(t, np.eye(K), degree)
+    if deriv:
+        spl = spl.derivative(deriv)
+    brk = np.unique(t[degree:K + 1])
+    x, wq = np.polynomial.legendre.leggauss(degree + 1 - deriv)
+    half = 0.5 * np.diff(brk)
+    mid = 0.5 * (brk[:-1] + brk[1:])
+    pts = (mid[:, None] + half[:, None] * x[None, :]).ravel()
+    wts = (half[:, None] * wq[None, :]).ravel()
+    V = spl(pts)                                        # (n_points, K), nodes are interior
+    M = (V * wts[:, None]).T @ V
+    return 0.5 * (M + M.T)
 
 
-# ==================================================================== statistics
+def osullivan_penalty(knots, degree: int = 3, order: int = 2) -> np.ndarray:
+    """O'Sullivan penalty P_jk = int B_j^(order) B_k^(order) du over the knot range, exact.
+
+    Its null space is the polynomials of degree < order (dimension `order`).
+    """
+    if not 1 <= order <= degree:
+        raise ValueError(f"penalty order must be in [1, {degree}], got {order}")
+    return _interval_gram(knots, degree, order)
+
+
+def bspline_gram_uniform(knots, degree: int = 3) -> np.ndarray:
+    """Gram matrix int b(u) b(u)' du of the basis for u uniform on the knot range, exact."""
+    return _interval_gram(knots, degree, 0)
+
+
+def basis_uniform_mass(knots, degree: int = 3) -> np.ndarray:
+    """int B_k du = (t_{k+degree+1} - t_k) / (degree + 1) for every basis function."""
+    t = np.asarray(knots, dtype=np.float64)
+    K = len(t) - degree - 1
+    return (t[degree + 1:degree + 1 + K] - t[:K]) / (degree + 1)
+
+
+def basis_mass(B, w) -> np.ndarray:
+    """Weight fraction under each basis function: sum_c w_c B_k(u_c) / sum_c w_c."""
+    w = np.asarray(w, dtype=np.float64)
+    return np.asarray(B.T @ w, dtype=np.float64).ravel() / w.sum()
+
+
+def max_tie_fraction(u, w) -> float:
+    """Largest fraction of the weight sharing one value of u (tied pseudotime)."""
+    u, w = np.asarray(u, dtype=np.float64), np.asarray(w, dtype=np.float64)
+    if u.size == 0 or w.sum() <= 0:
+        return float("nan")
+    _, inv = np.unique(u, return_inverse=True)
+    return float(np.bincount(inv, weights=w).max() / w.sum())
+
+
+def basis_support_check(G, B, w, knots, degree, min_mass_ratio, max_cond_ratio=None) -> dict:
+    """Do the cells support every basis function? 
+
+    mass ratio: weight fraction under each basis function / its value for u uniform;
+    condition ratio: cond(G / sum w) / cond(uniform-u Gram). Both are free of the
+    weight scale. `max_cond_ratio=None` turns the condition guard off; the ratio is
+    still computed. Returns the values, the worst basis index and the failed checks.
+    """
+    w = np.asarray(w, dtype=np.float64)
+    ratio = basis_mass(B, w) / basis_uniform_mass(knots, degree)
+    worst = int(np.argmin(ratio))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        c_obs = np.linalg.cond(np.asarray(G, dtype=np.float64) / w.sum())
+        c_ref = np.linalg.cond(bspline_gram_uniform(knots, degree))
+    cond_ratio = float(c_obs / c_ref) if np.isfinite(c_obs) else float("inf")
+    failed = []
+    if not ratio[worst] >= min_mass_ratio:
+        failed.append("basis mass")
+    if max_cond_ratio is not None and not cond_ratio <= max_cond_ratio:
+        failed.append("Gram condition")
+    return dict(ok=not failed, failed=failed, mass_ratio_min=float(ratio[worst]),
+                worst_basis=worst, cond_ratio=cond_ratio, mass_ratio=ratio)
+
+
+def row_slice(Y, rows):
+    """Rows of a cells x genes matrix; a sparse matrix stays sparse (CSR row slice)."""
+    if sparse.issparse(Y):
+        return Y.tocsr()[np.asarray(rows)]
+    return Y[np.asarray(rows)]
+
+
+def weighted_sufficient_stats(Y, rows, BW, w, detect=True) -> dict:
+    """Everything the weighted spline fit needs from Y, as products.
+
+    R = BW' Y (K x G), s = w'Y, yy = w'(Y*Y), det = w'1[Y != 0] (each G), with Y
+    restricted to `rows` (None = Y is already restricted). BW = B o w and w are
+    aligned with those rows; passing permuted (BW, w) gives the permutation null.
+    A sparse Y is never densified: squares and indicators are taken on copies of its
+    stored values, so explicit stored zeros do not count as detected.
+    """
+    Yl = Y if rows is None else row_slice(Y, rows)
+    w = np.asarray(w, dtype=np.float64)
+    if sparse.issparse(Yl):
+        Yl = Yl.tocsr()
+        R = (BW.T @ Yl).toarray()                       # K x G
+        s = np.asarray(Yl.T @ w, dtype=np.float64).ravel()
+        sq = Yl.copy()
+        sq.data = sq.data.astype(np.float64) ** 2
+        yy = np.asarray(sq.T @ w, dtype=np.float64).ravel()
+        if detect:
+            ind = Yl.copy()
+            ind.data = (ind.data != 0).astype(np.float64)
+            det = np.asarray(ind.T @ w, dtype=np.float64).ravel()
+    else:
+        Yl = np.asarray(Yl, dtype=np.float64)
+        R = np.asarray(BW.T @ Yl, dtype=np.float64)
+        s = w @ Yl
+        yy = w @ (Yl * Yl)
+        if detect:
+            det = w @ (Yl != 0).astype(np.float64)
+    out = dict(R=R, s=s, yy=yy)
+    if detect:
+        out["det"] = det
+    return out
+
+
+def demmler_reinsch(G, P, order: int) -> dict:
+    """G = L L', L^-1 P L^-T = U diag(eigvals) U' with eigvals ascending.
+
+    The first `order` eigenvalues (the penalty null space) are set to 0. Raises
+    numpy.linalg.LinAlgError when G is not positive definite.
+    """
+    from scipy.linalg import solve_triangular
+    G = np.asarray(G, dtype=np.float64)
+    L = np.linalg.cholesky(G)
+    Linv = solve_triangular(L, np.eye(G.shape[0]), lower=True)
+    S = Linv @ np.asarray(P, dtype=np.float64) @ Linv.T
+    eigvals, U = np.linalg.eigh(0.5 * (S + S.T))
+    eigvals = np.maximum(eigvals, 0.0)
+    eigvals[:order] = 0.0
+    return dict(L=L, Linv=Linv, U=U, eigvals=eigvals,
+                logdet_G=float(2.0 * np.sum(np.log(np.diag(L)))))
+
+
+def dr_rotate(Linv, U, R) -> np.ndarray:
+    """Z = U' L^-1 R: the sufficient statistics R in the Demmler-Reinsch basis."""
+    return U.T @ (Linv @ R)
+
+
+def dr_coefficients(Linv, U, Zs) -> np.ndarray:
+    """beta = L^-T U Zs, with Zs the shrunk rotated coefficients Z / (1 + lambda eigvals)."""
+    return Linv.T @ (U @ Zs)
+
+
+def reml_lambda_grid(eigvals, order: int, n_grid: int = 60) -> np.ndarray:
+    """Log-spaced lambda grid from 1e-3 / max eigval to 1e3 / smallest non-zero eigval.
+
+    edf runs from about K down to about `order` across the grid. Scaling all weights
+    by c scales the eigvals by 1/c and the grid by c, so edf at every grid index
+    is unchanged (design D3).
+    """
+    pos = np.asarray(eigvals, dtype=np.float64)[order:]
+    if pos.size == 0 or not np.all(pos > 0):
+        raise ValueError("the penalty has no positive eigenvalue outside its null space")
+    return np.logspace(np.log10(1e-3 / pos.max()), np.log10(1e3 / pos.min()), n_grid)
+
+
+def reml_fit(Z, yy, eigvals, grid, n, order, return_path=False) -> dict:
+    """REML choice of lambda per gene on `grid`, in the Demmler-Reinsch basis.
+
+    V(lambda) = (n - m)/2 log Q + 1/2 sum_k log(1 + lambda e_k) - (K - m)/2 log lambda,
+    which is the REML criterion up to a constant shared by all genes and lambdas
+    (1/2 log|G| - 1/2 log|P|_+). Q = yy - sum_k Z_k^2 / (1 + lambda e_k) is the
+    penalised weighted RSS. Returns, per gene: grid index, lambda, edge flag, Q,
+    RSS, edf and the shrunk coefficients Zs; with `return_path`, also V (n_grid x G).
+    """
+    Z = np.asarray(Z, dtype=np.float64)
+    e = np.asarray(eigvals, dtype=np.float64)
+    K, n_genes = Z.shape
+    Z2 = Z * Z
+    yy = np.asarray(yy, dtype=np.float64)
+    best_V = np.full(n_genes, np.inf)
+    best_i = np.zeros(n_genes, dtype=np.int64)
+    path = np.empty((len(grid), n_genes)) if return_path else None
+    for i, lam in enumerate(grid):
+        sh = 1.0 / (1.0 + lam * e)
+        Q = np.maximum(yy - sh @ Z2, 0.0)
+        with np.errstate(divide="ignore"):
+            V = (0.5 * (n - order) * np.log(Q) + 0.5 * np.sum(np.log1p(lam * e))
+                 - 0.5 * (K - order) * np.log(lam))
+        if return_path:
+            path[i] = V
+        better = V < best_V
+        best_V[better] = V[better]
+        best_i[better] = i
+    lam = np.asarray(grid)[best_i]
+    sh = 1.0 / (1.0 + lam[None, :] * e[:, None])        # K x G
+    Zs = Z * sh
+    Q = np.maximum(yy - np.sum(Z2 * sh, axis=0), 0.0)
+    rss = np.maximum(yy - np.sum(Z2 * sh * (2.0 - sh), axis=0), 0.0)
+    out = dict(index=best_i, lam=lam, edge=(best_i == 0) | (best_i == len(grid) - 1),
+               Q=Q, rss=rss, edf=np.sum(sh, axis=0), Zs=Zs)
+    if return_path:
+        out["V"] = path
+    return out
+
+
+def f_ratio(rss0, rss, edf, n) -> np.ndarray:
+    """F = ((RSS0 - RSS)/(edf - 1)) / (RSS/(n - edf)); NaN where it is undefined."""
+    rss0, rss, edf = (np.asarray(x, dtype=np.float64) for x in (rss0, rss, edf))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        num = (rss0 - rss) / (edf - 1.0)
+        den = rss / (n - edf)
+        F = num / den
+    bad = ~np.isfinite(F) | ~(den > 0) | ~(edf > 1.0) | ~(rss0 > 0)
+    return np.where(bad, np.nan, F)
+
+
+def curve_amplitude(Bg, beta) -> np.ndarray:
+    """max - min over the grid of the curves Bg @ beta (one per column of beta)."""
+    C = np.asarray(Bg @ beta, dtype=np.float64)
+    return C.max(axis=0) - C.min(axis=0)
+
+
+def detection_bins(detect, n_bins: int = 10) -> np.ndarray:
+    """Equal-count bins (sizes differ by at most 1) by detection rank; ties broken by order.
+
+    min(n_bins, len(detect)) bins, so with fewer axes than bins each axis is its own bin.
+    """
+    detect = np.asarray(detect, dtype=np.float64)
+    m = detect.size
+    if m == 0:
+        return np.zeros(0, dtype=np.int64)
+    nb = min(int(n_bins), m)
+    rank = np.empty(m, dtype=np.int64)
+    rank[np.argsort(detect, kind="mergesort")] = np.arange(m)
+    return (rank * nb) // m
+
+
+def permutation_pvalues(F, F_null, detect, n_bins: int = 10) -> np.ndarray:
+    """p = (1 + #{F* >= F}) / (1 + #F*) with null values pooled within detection bins.
+
+    F (m,), F_null (B, m): the null values of each axis join that axis's bin (by its
+    observed detection). Non-finite null values are left out of the pool; a
+    non-finite F gets p = 1.
+    """
+    F = np.asarray(F, dtype=np.float64)
+    F_null = np.asarray(F_null, dtype=np.float64).reshape(-1, F.size)
+    p = np.ones(F.size)
+    bins = detection_bins(detect, n_bins)
+    for b in np.unique(bins):
+        idx = np.flatnonzero(bins == b)
+        pool = F_null[:, idx].ravel()
+        pool = np.sort(pool[np.isfinite(pool)])
+        f = F[idx]
+        ok = np.isfinite(f)
+        n_ge = pool.size - np.searchsorted(pool, f[ok], side="left")
+        p_b = np.ones(idx.size)
+        p_b[ok] = (1.0 + n_ge) / (1.0 + pool.size)
+        p[idx] = p_b
+    return p
+
+
 def bh(p) -> np.ndarray:
     """Benjamini-Hochberg q-values."""
     p = np.asarray(p, dtype=np.float64)
@@ -184,8 +423,6 @@ def bh(p) -> np.ndarray:
     out[order] = np.minimum(q, 1.0)
     return out
 
-
-# ======================================================================== curves
 def u_grid(q_lo=0.01, q_hi=0.99, n_points=100) -> np.ndarray:
     """Evenly spaced points in [q_lo, q_hi] of u, where portraits are evaluated."""
     if not 0.0 <= q_lo < q_hi <= 1.0:
@@ -252,20 +489,6 @@ def first_crossing(u, y, level) -> float:
     return float(u[i - 1] + frac * (u[i] - u[i - 1]))
 
 
-def pooled_scale(curves) -> np.ndarray:
-    """Per-modality scale of (G, P, M) curves: within-gene deviation pooled over genes and grid.
-
-    sqrt( mean_{g,t} (f_g(t) - mean_t f_g)^2 ) per modality. Using deviations from
-    each gene's own mean measures the dynamic range of the modality, not the
-    spread of baselines between genes.
-    """
-    curves = np.asarray(curves, dtype=np.float64)
-    dev = curves - curves.mean(axis=1, keepdims=True)
-    scale = np.sqrt(np.mean(dev ** 2, axis=(0, 1)))
-    return np.where(scale > 0, scale, 1.0)
-
-
-# =================================================================== data access
 def membership_matrix(mdata, key="membership") -> tuple[np.ndarray, list[str]]:
     """Membership matrix W (cells x lineages) and the lineage names, in uns['lineages'] order."""
     M = mdata.obsm[key]
