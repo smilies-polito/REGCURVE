@@ -15,8 +15,8 @@ from scipy import sparse
 
 import utils
 from lineage import OUTPUT, TOOLS, LineageDomain
-from lineage_fit import (MODALITIES, _lineage_files, _mudata_path, available_pairs,
-                         draw_permutations, remove, select_pairs, write_table)
+from lineage_fit import (MODALITIES, _lineage_files, _mudata_path, 
+                         draw_permutations, remove,  write_table)
 
 TABLE = "pygam_fit.tsv"
 STATS = ("detect", "mean", "lam", "lam_edge", "edf", "rss", "rss0", "r2", "sigma2", "F")
