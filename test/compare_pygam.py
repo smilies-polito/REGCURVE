@@ -65,7 +65,7 @@ def plot(path, u, greta, pygam, picks, genes):
     fig, axes = plt.subplots(nrow, ncol, figsize=(4.2 * ncol, 2.8 * nrow), squeeze=False,
                              constrained_layout=True)
     for ax, (i, j, tag, val) in zip(axes.ravel(), picks):
-        ax.plot(u, greta[i, :, j], color="#2a78d6", lw=2, label="GRETA")
+        ax.plot(u, greta[i, :, j], color="#2a78d6", lw=2, label="REGCURVE")
         ax.plot(u, pygam[i, :, j], color="#eb6834", lw=2, ls="--", label="pyGAM")
         ax.set_title(f"{genes[i]} · {MODALITIES[j]} · {tag} (diff/sd = {val:.3f})",
                      fontsize=9, loc="left")
