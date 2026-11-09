@@ -127,7 +127,7 @@ def run(dataset, tool, lineage, output=OUTPUT, n_genes=500, n_plot=9, seed=0):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser)
+    p = argparse.ArgumentParser()
     p.add_argument("--dataset", required=True)
     p.add_argument("--tool", required=True, choices=TOOLS)
     p.add_argument("--lineage", required=True, help="lineage name as stored by S2")
