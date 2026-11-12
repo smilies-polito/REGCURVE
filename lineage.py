@@ -12,11 +12,13 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 
+import runs
 import utils
 
 OUTPUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output")
 TOOLS = ("palantir", "cellrank")
-TABLE = "lineage_domain.tsv"
+TABLE = "domain.tsv"                     # one per domain run folder
+DEFAULT_PARAMS = dict(alpha=0.1, n_basis=10, beta=10.0, q_lo=0.01, q_hi=0.99)
 TABLE_COLUMNS = ["code", "dataset", "tool", "lineage", "n_cells", "n_eff", "mass",
                  "n_distinct_tau", "retained_mass", "support_tau_lo", "support_tau_hi",
                  "adequate", "reasons", "alpha", "n_basis", "beta", "q_lo", "q_hi",
@@ -225,13 +227,15 @@ def update_table(path, rows: pd.DataFrame, dataset: str, tool: str,
 def run(dataset: str, tool: str, output: str = OUTPUT, **params) -> dict:
     """S2 for every lineage of output/<dataset>/greta_input_<tool>.h5mu (read only).
 
-    Writes output/<dataset>/lineage_domain/<code>.h5ad per lineage, then updates
-    output/lineage_domain.tsv. Returns {code: path of the lineage file}.
+    Writes output/<dataset>/lineage_domain/<domain run>/<code>.h5ad per lineage, config.json and
+    the run's domain.tsv; the domain run is named after the parameters (runs.domain_run_name).
+    Returns {code: path of the lineage file}.
     """
     import mudata as md
 
     if tool not in TOOLS:
         raise ValueError(f"tool must be one of {TOOLS}, got {tool!r}")
+    params = {**DEFAULT_PARAMS, **params}
     src = os.path.join(output, dataset, f"greta_input_{tool}.h5mu")
     if not os.path.exists(src):
         raise FileNotFoundError(f"{src} is missing --- run preprocessing/build_mudata.py "
@@ -242,15 +246,17 @@ def run(dataset: str, tool: str, output: str = OUTPUT, **params) -> dict:
     domains = LineageDomain.all(mdata, **params)
     timestamp = datetime.now().isoformat(timespec="seconds")
 
-    out_dir = os.path.join(output, dataset, "lineage_domain")
-    os.makedirs(out_dir, exist_ok=True)
+    run_name = runs.domain_run_name(params)
+    out_dir = runs.domain_dir(output, dataset, run_name)
+    runs.write_config(out_dir, stage="lineage_domain", run=run_name, dataset=dataset,
+                      config=params)
     written = {}
     for name, d in domains.items():
         path = os.path.join(out_dir, f"{codes[name]}.h5ad")
         d.write(path, mdata.obs_names, codes[name], dataset, tool, timestamp)
         written[codes[name]] = path
         print(f"[S2] wrote {path}")
-    table = os.path.join(output, TABLE)
+    table = os.path.join(out_dir, TABLE)
     update_table(table, table_rows(domains, codes, dataset, tool, timestamp), dataset, tool)
     print(f"[S2] updated {table} ({len(domains)} rows for {dataset}/{tool})")
     return written
@@ -262,15 +268,15 @@ if __name__ == "__main__":
                         help="dataset folder under output/ (e.g. share_seq, 10x_genomics)")
     parser.add_argument("--tool", type=str, required=True, choices=TOOLS,
                         help="trajectory-inference tool whose MuData is read")
-    parser.add_argument("--alpha", type=float, default=0.1,
+    parser.add_argument("--alpha", type=float, default=DEFAULT_PARAMS["alpha"],
                         help="cell selection threshold; 0 disables selection (default: 0.1)")
-    parser.add_argument("--n-basis", type=int, default=10,
+    parser.add_argument("--n-basis", type=int, default=DEFAULT_PARAMS["n_basis"],
                         help="spline basis size K used by the adequacy test (default: 10)")
-    parser.add_argument("--beta", type=float, default=10.0,
+    parser.add_argument("--beta", type=float, default=DEFAULT_PARAMS["beta"],
                         help="adequacy factor: requires n_eff >= beta * K (default: 10)")
-    parser.add_argument("--q-lo", type=float, default=0.01,
+    parser.add_argument("--q-lo", type=float, default=DEFAULT_PARAMS["q_lo"],
                         help="lower u quantile of the reported tau support (default: 0.01)")
-    parser.add_argument("--q-hi", type=float, default=0.99,
+    parser.add_argument("--q-hi", type=float, default=DEFAULT_PARAMS["q_hi"],
                         help="upper u quantile of the reported tau support (default: 0.99)")
     parser.add_argument("--output", type=str, default=OUTPUT,
                         help=f"output root holding the dataset folders (default: {OUTPUT})")

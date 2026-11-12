@@ -23,8 +23,8 @@ How the basis is matched exactly
     are mapped back to its clamped B-spline basis by least squares on a grid (exact, up to
     rounding), so `X` of the h5ad has the same meaning as in lineage_fit.py.
 
-Outputs go to <output>/<dataset>/lineage_fit_mgcv/<code>.h5ad and <output>/lineage_fit_mgcv.tsv,
-so the two engines never overwrite each other.
+Outputs go to <output>/<dataset>/lineage_fit/<domain run>/mgcv/<fit run>/ (<code>.h5ad,
+config.json, fit.tsv; see runs.py), so the two engines never overwrite each other.
 """
 from __future__ import annotations
 
@@ -32,13 +32,14 @@ import argparse
 import os
 import sys
 import warnings
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
 
 import numpy as np
 import pandas as pd
 from scipy import sparse
 
+import runs
 import utils
 from lineage import OUTPUT, TOOLS, LineageDomain
 from lineage_fit import (DEGREE, MODALITIES, TABLE_COLUMNS, BasisSupportError, FitConfig,
@@ -46,7 +47,8 @@ from lineage_fit import (DEGREE, MODALITIES, TABLE_COLUMNS, BasisSupportError, F
                          draw_permutations, remove, write_table)
 
 ENGINE = "mgcv-rust"
-TABLE = "lineage_fit_mgcv.tsv"
+RUN_ENGINE = "mgcv"                       # engine folder name (runs.ENGINES)
+TABLE = "fit.tsv"
 _EXT = 0.001                              # mgcv smooth.construct.bs.smooth.spec range extension
 PAD = _EXT / (1.0 + 2.0 * _EXT)           # [PAD, 1-PAD] extended by 0.1% each side = [0, 1]
 PAD_WEIGHT = 1e-10                        # relative to the mean cell weight
@@ -246,8 +248,8 @@ def fit_lineage(mats: dict, genes, domain: LineageDomain, N: float, has_link, co
     return fit, diag
 
 
-def fit_path(output: str, dataset: str, code: str) -> str:
-    return os.path.join(output, dataset, "lineage_fit_mgcv", f"{code}.h5ad")
+def fit_path(output: str, dataset: str, domain_run: str, fit_run: str, code: str) -> str:
+    return os.path.join(runs.fit_dir(output, dataset, domain_run, fit_run), f"{code}.h5ad")
 
 
 def write_fit(fit: LineageFit, path: str, diag: dict) -> None:
@@ -261,19 +263,23 @@ def write_fit(fit: LineageFit, path: str, diag: dict) -> None:
 
 
 # ---------------------------------------------------------------------------- run
-def run(dataset: str, tool: str, output: str = OUTPUT, **cfg) -> dict:
-    """lineage_fit.run with the mgcv-rust engine; writes lineage_fit_mgcv outputs only."""
+def run(dataset: str, tool: str, output: str = OUTPUT, domain_run: str | None = None,
+        **cfg) -> dict:
+    """lineage_fit.run with the mgcv-rust engine; writes to lineage_fit/<domain run>/mgcv/."""
     import mudata as md
 
     config = MgcvFitConfig(**cfg)
     if tool not in TOOLS:
         raise ValueError(f"tool must be one of {TOOLS}, got {tool!r}")
+    domain_run = runs.resolve_domain_run(output, dataset, domain_run)
+    fit_run = f"{RUN_ENGINE}/{runs.fit_run_name(RUN_ENGINE, asdict(config))}"
+    out_dir = runs.fit_dir(output, dataset, domain_run, fit_run)
     import mgcv_rust  # noqa: F401  -- fail before reading anything if the engine is missing
     src = _mudata_path(output, dataset, tool)
     if not os.path.exists(src):
         raise FileNotFoundError(f"{src} is missing --- run preprocessing/build_mudata.py "
                                 f"--out {os.path.join(output, dataset)} --tool {tool} first")
-    files = _lineage_files(output, dataset, tool)
+    files = _lineage_files(output, dataset, tool, domain_run)
     mdata = md.read_h5mu(src)
     cells = pd.Index(mdata.obs_names).astype(str)
     loaded = []
@@ -294,12 +300,15 @@ def run(dataset: str, tool: str, output: str = OUTPUT, **cfg) -> dict:
                 .to_numpy(dtype=bool))
     N = float(mdata.n_obs)
     timestamp = datetime.now().isoformat(timespec="seconds")
+    runs.write_config(out_dir, stage="lineage_fit", engine=RUN_ENGINE, run=fit_run,
+                      dataset=dataset, domain_run=domain_run, config=asdict(config),
+                      engine_version=engine_version())
 
     rows = {}
     for dom, ids in loaded:
         code = ids["code"]
         K = int(dom.params["n_basis"])
-        path = fit_path(output, dataset, code)
+        path = fit_path(output, dataset, domain_run, fit_run, code)
         r = dom.rows
         meta = dict(dataset=dataset, tool=tool, s2_timestamp=ids["timestamp"])
         if not dom.adequate:
@@ -326,7 +335,7 @@ def run(dataset: str, tool: str, output: str = OUTPUT, **cfg) -> dict:
         print(f"[S3a/mgcv] {dom.lineage}: K {K}, n {fit.n}, {len(genes)} genes, REML not "
               f"converged E/P/D {nc}, failed fits {nf}; wrote {path}")
 
-    write_table(os.path.join(output, TABLE), pd.DataFrame(list(rows.values())), dataset, tool,
+    write_table(os.path.join(out_dir, TABLE), pd.DataFrame(list(rows.values())), dataset, tool,
                 TABLE_COLUMNS, codes=rows.keys())
     return rows
 
@@ -337,6 +346,8 @@ if __name__ == "__main__":
     p.add_argument("--dataset", type=str, required=True)
     p.add_argument("--tool", type=str, required=True, choices=TOOLS)
     p.add_argument("--output", type=str, default=OUTPUT)
+    p.add_argument("--domain-run", type=str, default=None,
+                   help="lineage domain run folder to fit (default: the only one there is)")
     p.add_argument("--n-perm", type=int, default=d.n_perm)
     p.add_argument("--min-basis-mass-ratio", type=float, default=d.min_basis_mass_ratio)
     p.add_argument("--max-cond-ratio", type=float, default=d.max_cond_ratio)
@@ -350,6 +361,6 @@ if __name__ == "__main__":
                max_cond_ratio=a.max_cond_ratio, seed=a.seed, method=a.method,
                n_jobs=a.n_jobs, chunk=a.chunk)
     try:
-        run(a.dataset, a.tool, output=a.output, **cfg)
+        run(a.dataset, a.tool, output=a.output, domain_run=a.domain_run, **cfg)
     except (FileNotFoundError, ValueError, KeyError, ImportError) as e:
         sys.exit(f"error: {e}")

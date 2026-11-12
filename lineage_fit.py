@@ -13,12 +13,14 @@ import numpy as np
 import pandas as pd
 from scipy import sparse
 
+import runs
 import utils
 from lineage import OUTPUT, TOOLS, LineageDomain
 
 MODALITIES = ("E", "P", "D")
 DEGREE = 3
-TABLE = "lineage_fit.tsv"
+ENGINE = "regcurve"
+TABLE = "fit.tsv"                        # one per fit run folder
 STATS = ("detect", "mean", "lam", "lam_edge", "edf", "rss", "rss0", "r2", "sigma2", "F")
 TABLE_COLUMNS = ["code", "dataset", "tool", "lineage", "status", "reasons", "n_cells",
                  "max_tie_fraction", "min_mass_ratio", "cond_ratio", "K", "penalty_order",
@@ -250,7 +252,7 @@ def fit_lineage(mats: dict, genes, domain: LineageDomain, N: float, has_link, co
     Raises BasisSupportError when the cells do not support the basis.
     """
     genes = pd.Index(genes).astype(str)
-    rows = domain.rows
+    rows = domain.rows # cells
     K = int(domain.params["n_basis"])
     u, w = domain.u[rows], domain.weights[rows] * float(N)
     basis = LineageBasis(u, w, K, cfg.penalty_order, cfg.n_lambda, cfg.min_basis_mass_ratio,
@@ -270,8 +272,9 @@ def fit_lineage(mats: dict, genes, domain: LineageDomain, N: float, has_link, co
                       ids=dict(ids or {}), timestamp=timestamp)
 
 
-def fit_path(output: str, dataset: str, code: str) -> str:
-    return os.path.join(output, dataset, "lineage_fit", f"{code}.h5ad")
+def fit_path(output: str, dataset: str, domain_run: str, fit_run: str, code: str) -> str:
+    """fit_run is `<engine>/<name>`."""
+    return os.path.join(runs.fit_dir(output, dataset, domain_run, fit_run), f"{code}.h5ad")
 
 def _row(code, dataset, tool, lineage, status, reasons, n_cells, K, cfg, s2_ts, timestamp,
          support=None) -> dict:
@@ -289,12 +292,13 @@ def _row(code, dataset, tool, lineage, status, reasons, n_cells, K, cfg, s2_ts, 
     return row
 
 
-def _lineage_files(output: str, dataset: str, tool: str) -> list:
-    folder = os.path.join(output, dataset, "lineage_domain")
+def _lineage_files(output: str, dataset: str, tool: str, domain_run: str) -> list:
+    folder = runs.domain_dir(output, dataset, domain_run)
     files = sorted(glob.glob(os.path.join(folder, f"{dataset}-{tool}-*.h5ad")))
     if not files:
-        raise FileNotFoundError(f"no S2 file in {folder} for {dataset}/{tool} --- run "
-                                f"python lineage.py --dataset {dataset} --tool {tool} first")
+        raise FileNotFoundError(f"no lineage domain file in {folder} for {dataset}/{tool} --- run "
+                                f"python lineage.py --dataset {dataset} --tool {tool} with these "
+                                f"settings first")
     return files
 
 
@@ -302,9 +306,12 @@ def _mudata_path(output: str, dataset: str, tool: str) -> str:
     return os.path.join(output, dataset, f"greta_input_{tool}.h5mu")
 
 
-def run(dataset: str, tool: str, output: str = OUTPUT, **cfg) -> dict:
-    """Fit every lineage after lineage domain has been computed. 
+def run(dataset: str, tool: str, output: str = OUTPUT, domain_run: str | None = None,
+        **cfg) -> dict:
+    """Fit every lineage of a domain run (default: the only one there is).
 
+    Writes output/<dataset>/lineage_fit/<domain run>/regcurve/<fit run>/<code>.h5ad, config.json
+    and the run's fit.tsv; the fit run is named after the settings (runs.fit_run_name).
     Raises before writing anything on invalid configuration, missing
     inputs, or cell names that differ between the MuData and an S2 file.
     """
@@ -313,11 +320,14 @@ def run(dataset: str, tool: str, output: str = OUTPUT, **cfg) -> dict:
     config = FitConfig(**cfg)
     if tool not in TOOLS:
         raise ValueError(f"tool must be one of {TOOLS}, got {tool!r}")
+    domain_run = runs.resolve_domain_run(output, dataset, domain_run)
+    fit_run = f"{ENGINE}/{runs.fit_run_name(ENGINE, asdict(config))}"
+    out_dir = runs.fit_dir(output, dataset, domain_run, fit_run)
     src = _mudata_path(output, dataset, tool)
     if not os.path.exists(src):
         raise FileNotFoundError(f"{src} is missing --- run preprocessing/build_mudata.py "
                                 f"--out {os.path.join(output, dataset)} --tool {tool} first")
-    files = _lineage_files(output, dataset, tool)
+    files = _lineage_files(output, dataset, tool, domain_run)
     mdata = md.read_h5mu(src)
     cells = pd.Index(mdata.obs_names).astype(str)
     loaded = []
@@ -338,21 +348,24 @@ def run(dataset: str, tool: str, output: str = OUTPUT, **cfg) -> dict:
                 .to_numpy(dtype=bool))
     N = float(mdata.n_obs)
     timestamp = datetime.now().isoformat(timespec="seconds")
+    runs.write_config(out_dir, stage="lineage_fit", engine=ENGINE, run=fit_run, dataset=dataset,
+                      domain_run=domain_run, config=asdict(config))
 
     rows = {}
     for dom, ids in loaded:
         code = ids["code"]
         K = int(dom.params["n_basis"])
-        path = fit_path(output, dataset, code)
+        path = fit_path(output, dataset, domain_run, fit_run, code)
         r = dom.rows
         meta = dict(dataset=dataset, tool=tool, s2_timestamp=ids["timestamp"])
         if not dom.adequate:
             reasons = ["S2 inadequate: " + "; ".join(dom.metrics["reasons"])]
+            # tie is the highest quota of lineage mass along u
             tie = dict(max_tie_fraction=utils.max_tie_fraction(dom.u[r], dom.weights[r]))
             rows[code] = _row(code, dataset, tool, dom.lineage, "skipped", reasons, r.size, K,
                               config, ids["timestamp"], timestamp, tie)
             remove(path)
-            print(f"[S3a] {dom.lineage}: skipped ({reasons[0]})")
+            print(f"{dom.lineage}: skipped ({reasons[0]})")
             continue
         try:
             fit = fit_lineage(mats, genes, dom, N, has_link, code, config, meta, timestamp)
@@ -360,17 +373,17 @@ def run(dataset: str, tool: str, output: str = OUTPUT, **cfg) -> dict:
             rows[code] = _row(code, dataset, tool, dom.lineage, "skipped", [e.reason], r.size, K,
                               config, ids["timestamp"], timestamp, e.info)
             remove(path)
-            print(f"[S3a] {dom.lineage}: skipped ({e.reason})")
+            print(f"{dom.lineage}: skipped ({e.reason})")
             continue
         os.makedirs(os.path.dirname(path), exist_ok=True)
         fit.anndata().write_h5ad(path, compression="gzip")
         rows[code] = _row(code, dataset, tool, dom.lineage, "fitted", [], fit.n, K, config,
                           ids["timestamp"], timestamp, fit.support)
         edges = {m: int(fit.stats[m]["lam_edge"].sum()) for m in MODALITIES}
-        print(f"[S3a] {dom.lineage}: K {K}, n {fit.n}, {len(genes)} genes, "
+        print(f"{dom.lineage}: K {K}, n {fit.n}, {len(genes)} genes, "
               f"lambda at grid edge E/P/D {edges['E']}/{edges['P']}/{edges['D']}; wrote {path}")
 
-    table = os.path.join(output, TABLE)
+    table = os.path.join(out_dir, TABLE)
     write_table(table, pd.DataFrame(list(rows.values())), dataset, tool, TABLE_COLUMNS,
                 codes=rows.keys())
     return rows
@@ -383,6 +396,8 @@ if __name__ == "__main__":
     p.add_argument("--dataset", type=str, default=None)
     p.add_argument("--tool", type=str, default=None, choices=TOOLS)
     p.add_argument("--output", type=str, default=OUTPUT)
+    p.add_argument("--domain-run", type=str, default=None,
+                   help="lineage domain run folder to fit (default: the only one there is)")
     p.add_argument("--n-perm", type=int, default=d.n_perm,
                    help=f"permutations B (default: {d.n_perm})")
     p.add_argument("--n-lambda", type=int, default=d.n_lambda,
@@ -403,6 +418,6 @@ if __name__ == "__main__":
                min_basis_mass_ratio=a.min_basis_mass_ratio, max_cond_ratio=a.max_cond_ratio,
                seed=a.seed)
     try:
-        run(a.dataset, a.tool, output=a.output, **cfg)
+        run(a.dataset, a.tool, output=a.output, domain_run=a.domain_run, **cfg)
     except (FileNotFoundError, ValueError, KeyError) as e:
         sys.exit(f"error: {e}")

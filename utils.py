@@ -203,7 +203,9 @@ def max_tie_fraction(u, w) -> float:
     u, w = np.asarray(u, dtype=np.float64), np.asarray(w, dtype=np.float64)
     if u.size == 0 or w.sum() <= 0:
         return float("nan")
+    # Grouping cells according to the u value they fit and sum of their weights
     _, inv = np.unique(u, return_inverse=True)
+    # Returns the highest value along u (highest weight sum)
     return float(np.bincount(inv, weights=w).max() / w.sum())
 
 

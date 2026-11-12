@@ -13,12 +13,14 @@ import numpy as np
 import pandas as pd
 from scipy import sparse
 
+import runs
 import utils
 from lineage import OUTPUT, TOOLS, LineageDomain
 from lineage_fit import (MODALITIES, _lineage_files, _mudata_path, 
                          draw_permutations, remove,  write_table)
 
-TABLE = "pygam_fit.tsv"
+ENGINE = "pygam"
+TABLE = "fit.tsv"                        # one per fit run folder
 STATS = ("detect", "mean", "lam", "lam_edge", "edf", "rss", "rss0", "r2", "sigma2", "F")
 TABLE_COLUMNS = ["code", "dataset", "tool", "lineage", "status", "reasons", "n_cells", "n_genes",
                  "n_fitted_E", "n_fitted_P", "n_fitted_D", "n_splines", "objective", "n_perm",
@@ -176,19 +178,24 @@ def fit_lineage(mats, genes, domain, has_link, code, cfg: PygamConfig, ids, time
     return a
 
 
-def fit_path(output, dataset, code):
-    return os.path.join(output, dataset, "lineage_fit_pygam", f"{code}.h5ad")
+def fit_path(output, dataset, domain_run, fit_run, code):
+    return os.path.join(runs.fit_dir(output, dataset, domain_run, fit_run), f"{code}.h5ad")
 
 
-def run(dataset, tool, output=OUTPUT, n_genes=None, **cfg) -> dict:
-    """pyGAM lineage fit for every lineage of (dataset, tool) """
+def run(dataset, tool, output=OUTPUT, n_genes=None, domain_run=None, **cfg) -> dict:
+    """pyGAM lineage fit for every lineage of (dataset, tool) and one domain run (default: the
+    only one). Writes lineage_fit/<domain run>/pygam/<fit run>/; a gene subset (n_genes) is
+    part of the run name (_genes<n>)."""
     import mudata as md
 
     config = PygamConfig(**cfg)
+    domain_run = runs.resolve_domain_run(output, dataset, domain_run)
+    fit_run = f"{ENGINE}/{runs.fit_run_name(ENGINE, asdict(config), n_genes)}"
+    out_dir = runs.fit_dir(output, dataset, domain_run, fit_run)
     src = _mudata_path(output, dataset, tool)
     if not os.path.exists(src):
         raise FileNotFoundError(f"{src} is missing")
-    files = _lineage_files(output, dataset, tool)
+    files = _lineage_files(output, dataset, tool, domain_run)
     mdata = md.read_h5mu(src)
     cells = pd.Index(mdata.obs_names).astype(str)
     loaded = []
@@ -209,10 +216,12 @@ def run(dataset, tool, output=OUTPUT, n_genes=None, **cfg) -> dict:
         gene_idx = np.sort(rng.choice(len(genes), size=min(int(n_genes), len(genes)),
                                       replace=False))
     timestamp = datetime.now().isoformat(timespec="seconds")
+    runs.write_config(out_dir, stage="lineage_fit", engine=ENGINE, run=fit_run, dataset=dataset,
+                      domain_run=domain_run, config=asdict(config), n_genes=n_genes)
     rows = {}
     for dom, ids in loaded:
         code = ids["code"]
-        path = fit_path(output, dataset, code)
+        path = fit_path(output, dataset, domain_run, fit_run, code)
         base = dict(code=code, dataset=dataset, tool=tool, lineage=dom.lineage,
                     n_cells=int(dom.rows.size), n_genes=len(genes), n_splines=config.n_splines,
                     objective=config.objective, n_perm=config.n_perm, seed=config.seed,
@@ -234,7 +243,7 @@ def run(dataset, tool, output=OUTPUT, n_genes=None, **cfg) -> dict:
                           **{f"n_fitted_{m}": int(nf[m]) for m in MODALITIES})
         print(f"[pyGAM] {dom.lineage}: fitted E/P/D {nf['E']}/{nf['P']}/{nf['D']} axes "
               f"in {time.time() - t0:.0f} s; wrote {path}")
-    write_table(os.path.join(output, TABLE), pd.DataFrame(list(rows.values())), dataset, tool,
+    write_table(os.path.join(out_dir, TABLE), pd.DataFrame(list(rows.values())), dataset, tool,
                 TABLE_COLUMNS, codes=rows.keys() )
     return rows
 
@@ -245,6 +254,8 @@ if __name__ == "__main__":
     p.add_argument("--dataset", default=None)
     p.add_argument("--tool", default=None, choices=TOOLS)
     p.add_argument("--output", default=OUTPUT)
+    p.add_argument("--domain-run", default=None,
+                   help="lineage domain run folder to fit (default: the only one there is)")
     p.add_argument("--n-genes", type=int, default=None,
                    help="fit only a random subset of this many genes (benchmarking)")
     p.add_argument("--n-splines", type=int, default=d.n_splines)
@@ -269,7 +280,7 @@ if __name__ == "__main__":
     except ValueError as e:
         sys.exit(f"error: {e}")
     try:
-        run(a.dataset, a.tool, output=a.output, n_genes=a.n_genes, **cfg)
+        run(a.dataset, a.tool, output=a.output, n_genes=a.n_genes, domain_run=a.domain_run,
+            **cfg)
     except (FileNotFoundError, ValueError, KeyError) as e:
-        if explicit:
-            sys.exit(f"error: {e}")
+        sys.exit(f"error: {e}")
