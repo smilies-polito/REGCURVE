@@ -24,7 +24,7 @@ How the basis is matched exactly
     rounding), so `X` of the h5ad has the same meaning as in lineage_fit.py.
 
 Outputs go to <output>/<dataset>/lineage_fit/<domain run>/mgcv/<fit run>/ (<code>.h5ad,
-config.json, fit.tsv; see runs.py), so the two engines never overwrite each other.
+config.json, fit.tsv), so the two engines never overwrite each other.
 """
 from __future__ import annotations
 
@@ -39,15 +39,14 @@ import numpy as np
 import pandas as pd
 from scipy import sparse
 
-import runs
 import utils
-from lineage import OUTPUT, TOOLS, LineageDomain
+from lineage import OUTPUT, TOOLS, LineageDomain, fmt, resolve_domain_run, write_config
 from lineage_fit import (DEGREE, MODALITIES, TABLE_COLUMNS, BasisSupportError, FitConfig,
-                         LineageBasis, LineageFit, _lineage_files, _mudata_path, _row,
+                         LineageBasis, LineageFit, _lineage_files, _mudata_path, _row, fit_dir,
                          draw_permutations, remove, write_table)
 
 ENGINE = "mgcv-rust"
-RUN_ENGINE = "mgcv"                       # engine folder name (runs.ENGINES)
+RUN_ENGINE = "mgcv"                       # engine folder name under lineage_fit/<domain run>/
 TABLE = "fit.tsv"
 _EXT = 0.001                              # mgcv smooth.construct.bs.smooth.spec range extension
 PAD = _EXT / (1.0 + 2.0 * _EXT)           # [PAD, 1-PAD] extended by 0.1% each side = [0, 1]
@@ -248,8 +247,15 @@ def fit_lineage(mats: dict, genes, domain: LineageDomain, N: float, has_link, co
     return fit, diag
 
 
+def run_name(c: dict) -> str:
+    """Name of an mgcv fit run, e.g. perm1000_mass0.5_cond-none_seed0_REML (the penalty order is
+    fixed at 2 and n_lambda is not used by this engine, so they are not in the name)."""
+    return (f"perm{fmt(c['n_perm'])}_mass{fmt(c['min_basis_mass_ratio'])}"
+            f"_cond{fmt(c['max_cond_ratio'])}_seed{fmt(c['seed'])}_{c['method']}")
+
+
 def fit_path(output: str, dataset: str, domain_run: str, fit_run: str, code: str) -> str:
-    return os.path.join(runs.fit_dir(output, dataset, domain_run, fit_run), f"{code}.h5ad")
+    return os.path.join(fit_dir(output, dataset, domain_run, fit_run), f"{code}.h5ad")
 
 
 def write_fit(fit: LineageFit, path: str, diag: dict) -> None:
@@ -271,9 +277,9 @@ def run(dataset: str, tool: str, output: str = OUTPUT, domain_run: str | None = 
     config = MgcvFitConfig(**cfg)
     if tool not in TOOLS:
         raise ValueError(f"tool must be one of {TOOLS}, got {tool!r}")
-    domain_run = runs.resolve_domain_run(output, dataset, domain_run)
-    fit_run = f"{RUN_ENGINE}/{runs.fit_run_name(RUN_ENGINE, asdict(config))}"
-    out_dir = runs.fit_dir(output, dataset, domain_run, fit_run)
+    domain_run = resolve_domain_run(output, dataset, domain_run)
+    fit_run = f"{RUN_ENGINE}/{run_name(asdict(config))}"
+    out_dir = fit_dir(output, dataset, domain_run, fit_run)
     import mgcv_rust  # noqa: F401  -- fail before reading anything if the engine is missing
     src = _mudata_path(output, dataset, tool)
     if not os.path.exists(src):
@@ -300,7 +306,7 @@ def run(dataset: str, tool: str, output: str = OUTPUT, domain_run: str | None = 
                 .to_numpy(dtype=bool))
     N = float(mdata.n_obs)
     timestamp = datetime.now().isoformat(timespec="seconds")
-    runs.write_config(out_dir, stage="lineage_fit", engine=RUN_ENGINE, run=fit_run,
+    write_config(out_dir, stage="lineage_fit", engine=RUN_ENGINE, run=fit_run,
                       dataset=dataset, domain_run=domain_run, config=asdict(config),
                       engine_version=engine_version())
 

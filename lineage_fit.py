@@ -13,9 +13,9 @@ import numpy as np
 import pandas as pd
 from scipy import sparse
 
-import runs
 import utils
-from lineage import OUTPUT, TOOLS, LineageDomain
+from lineage import (OUTPUT, TOOLS, LineageDomain, domain_dir, fmt, resolve_domain_run,
+                     write_config)
 
 MODALITIES = ("E", "P", "D")
 DEGREE = 3
@@ -272,9 +272,20 @@ def fit_lineage(mats: dict, genes, domain: LineageDomain, N: float, has_link, co
                       ids=dict(ids or {}), timestamp=timestamp)
 
 
+def run_name(c: dict) -> str:
+    """Name of a regcurve fit run, e.g. perm1000_nlam60_pen2_mass0.5_cond-none_seed0."""
+    return (f"perm{fmt(c['n_perm'])}_nlam{fmt(c['n_lambda'])}_pen{fmt(c['penalty_order'])}"
+            f"_mass{fmt(c['min_basis_mass_ratio'])}_cond{fmt(c['max_cond_ratio'])}"
+            f"_seed{fmt(c['seed'])}")
+
+
+def fit_dir(output: str, dataset: str, domain_run: str, fit_run: str) -> str:
+    """Folder of a fit run; fit_run is `<engine>/<name>` (any engine)."""
+    return os.path.join(output, dataset, "lineage_fit", domain_run, fit_run)
+
+
 def fit_path(output: str, dataset: str, domain_run: str, fit_run: str, code: str) -> str:
-    """fit_run is `<engine>/<name>`."""
-    return os.path.join(runs.fit_dir(output, dataset, domain_run, fit_run), f"{code}.h5ad")
+    return os.path.join(fit_dir(output, dataset, domain_run, fit_run), f"{code}.h5ad")
 
 def _row(code, dataset, tool, lineage, status, reasons, n_cells, K, cfg, s2_ts, timestamp,
          support=None) -> dict:
@@ -293,7 +304,7 @@ def _row(code, dataset, tool, lineage, status, reasons, n_cells, K, cfg, s2_ts, 
 
 
 def _lineage_files(output: str, dataset: str, tool: str, domain_run: str) -> list:
-    folder = runs.domain_dir(output, dataset, domain_run)
+    folder = domain_dir(output, dataset, domain_run)
     files = sorted(glob.glob(os.path.join(folder, f"{dataset}-{tool}-*.h5ad")))
     if not files:
         raise FileNotFoundError(f"no lineage domain file in {folder} for {dataset}/{tool} --- run "
@@ -311,7 +322,7 @@ def run(dataset: str, tool: str, output: str = OUTPUT, domain_run: str | None = 
     """Fit every lineage of a domain run (default: the only one there is).
 
     Writes output/<dataset>/lineage_fit/<domain run>/regcurve/<fit run>/<code>.h5ad, config.json
-    and the run's fit.tsv; the fit run is named after the settings (runs.fit_run_name).
+    and the run's fit.tsv; the fit run is named after the settings (run_name).
     Raises before writing anything on invalid configuration, missing
     inputs, or cell names that differ between the MuData and an S2 file.
     """
@@ -320,9 +331,9 @@ def run(dataset: str, tool: str, output: str = OUTPUT, domain_run: str | None = 
     config = FitConfig(**cfg)
     if tool not in TOOLS:
         raise ValueError(f"tool must be one of {TOOLS}, got {tool!r}")
-    domain_run = runs.resolve_domain_run(output, dataset, domain_run)
-    fit_run = f"{ENGINE}/{runs.fit_run_name(ENGINE, asdict(config))}"
-    out_dir = runs.fit_dir(output, dataset, domain_run, fit_run)
+    domain_run = resolve_domain_run(output, dataset, domain_run)
+    fit_run = f"{ENGINE}/{run_name(asdict(config))}"
+    out_dir = fit_dir(output, dataset, domain_run, fit_run)
     src = _mudata_path(output, dataset, tool)
     if not os.path.exists(src):
         raise FileNotFoundError(f"{src} is missing --- run preprocessing/build_mudata.py "
@@ -348,7 +359,7 @@ def run(dataset: str, tool: str, output: str = OUTPUT, domain_run: str | None = 
                 .to_numpy(dtype=bool))
     N = float(mdata.n_obs)
     timestamp = datetime.now().isoformat(timespec="seconds")
-    runs.write_config(out_dir, stage="lineage_fit", engine=ENGINE, run=fit_run, dataset=dataset,
+    write_config(out_dir, stage="lineage_fit", engine=ENGINE, run=fit_run, dataset=dataset,
                       domain_run=domain_run, config=asdict(config))
 
     rows = {}

@@ -13,10 +13,9 @@ import numpy as np
 import pandas as pd
 from scipy import sparse
 
-import runs
 import utils
-from lineage import OUTPUT, TOOLS, LineageDomain
-from lineage_fit import (MODALITIES, _lineage_files, _mudata_path, 
+from lineage import OUTPUT, TOOLS, LineageDomain, fmt, resolve_domain_run, write_config
+from lineage_fit import (MODALITIES, _lineage_files, _mudata_path, fit_dir,
                          draw_permutations, remove,  write_table)
 
 ENGINE = "pygam"
@@ -178,8 +177,17 @@ def fit_lineage(mats, genes, domain, has_link, code, cfg: PygamConfig, ids, time
     return a
 
 
+def run_name(c: dict, n_genes=None) -> str:
+    """Name of a pyGAM fit run, e.g. spl20_GCV_lam0.001-100000x17_perm20_det0.05_grid100_seed0;
+    a gene subset adds _genes<n>."""
+    name = (f"spl{fmt(c['n_splines'])}_{c['objective']}_lam{fmt(c['lam_min'])}-"
+            f"{fmt(c['lam_max'])}x{fmt(c['n_lam'])}_perm{fmt(c['n_perm'])}"
+            f"_det{fmt(c['min_detect'])}_grid{fmt(c['n_grid'])}_seed{fmt(c['seed'])}")
+    return name + (f"_genes{int(n_genes)}" if n_genes else "")
+
+
 def fit_path(output, dataset, domain_run, fit_run, code):
-    return os.path.join(runs.fit_dir(output, dataset, domain_run, fit_run), f"{code}.h5ad")
+    return os.path.join(fit_dir(output, dataset, domain_run, fit_run), f"{code}.h5ad")
 
 
 def run(dataset, tool, output=OUTPUT, n_genes=None, domain_run=None, **cfg) -> dict:
@@ -189,9 +197,9 @@ def run(dataset, tool, output=OUTPUT, n_genes=None, domain_run=None, **cfg) -> d
     import mudata as md
 
     config = PygamConfig(**cfg)
-    domain_run = runs.resolve_domain_run(output, dataset, domain_run)
-    fit_run = f"{ENGINE}/{runs.fit_run_name(ENGINE, asdict(config), n_genes)}"
-    out_dir = runs.fit_dir(output, dataset, domain_run, fit_run)
+    domain_run = resolve_domain_run(output, dataset, domain_run)
+    fit_run = f"{ENGINE}/{run_name(asdict(config), n_genes)}"
+    out_dir = fit_dir(output, dataset, domain_run, fit_run)
     src = _mudata_path(output, dataset, tool)
     if not os.path.exists(src):
         raise FileNotFoundError(f"{src} is missing")
@@ -216,7 +224,7 @@ def run(dataset, tool, output=OUTPUT, n_genes=None, domain_run=None, **cfg) -> d
         gene_idx = np.sort(rng.choice(len(genes), size=min(int(n_genes), len(genes)),
                                       replace=False))
     timestamp = datetime.now().isoformat(timespec="seconds")
-    runs.write_config(out_dir, stage="lineage_fit", engine=ENGINE, run=fit_run, dataset=dataset,
+    write_config(out_dir, stage="lineage_fit", engine=ENGINE, run=fit_run, dataset=dataset,
                       domain_run=domain_run, config=asdict(config), n_genes=n_genes)
     rows = {}
     for dom, ids in loaded:

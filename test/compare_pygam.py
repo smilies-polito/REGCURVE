@@ -13,9 +13,10 @@ For each pair of runs and each modality: rmse/sd, curve correlation and amplitud
 u grid (the first pyGAM-style file's u_grid, else 100 points on [0.01, 0.99]), on the same sample
 of axes (genes with a curve in every run). The edf of each fit is reported next to the curves.
 
-Outputs go to <output>/<dataset>/compare_pygam/<domain run>/<runA:runB:...>/<code>/ when all
-runs share a domain run, else to compare_pygam/<runA:runB:...>/<code>/ with full run paths;
-`/` inside a run becomes `+`. config.json there lists the runs compared.
+Outputs go to <output>/<dataset>/compare_pygam/<domain run>/<runA:runB:...>/<sample>/<code>/ when
+all runs share a domain run, else to compare_pygam/<runA:runB:...>/<sample>/<code>/ with full run
+paths; `/` inside a run becomes `+`, and <sample> is genes<n>_seed<s> (or genes-all for
+--n-genes 0). config.json there lists the runs compared.
 """
 from __future__ import annotations
 
@@ -31,9 +32,8 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 
-import runs
 import utils
-from lineage import OUTPUT, TOOLS
+from lineage import OUTPUT, TOOLS, resolve_domain_run, write_config
 
 MODALITIES = ("E", "P", "D")
 # categorical slots in fixed order (blue, orange, aqua, yellow, magenta); the first three are
@@ -81,7 +81,7 @@ def resolve_runs(output, dataset, given, domain_run=None):
     for r in given:
         r = r.strip("/")
         if r.count("/") == 1:
-            domain_run = runs.resolve_domain_run(output, dataset, domain_run)
+            domain_run = resolve_domain_run(output, dataset, domain_run)
             full = f"{domain_run}/{r}"
         elif r.count("/") == 2:
             full = r
@@ -292,7 +292,7 @@ def plot(path, u, curves, picks, genes, title=""):
         handles = handles or hs
         ax.set_title(f"{genes[i]}  ·  {tag}", fontsize=10, color=INK, loc="left", fontweight="bold",
                      pad=17)
-        ax.text(0, 1.025, f"max diff/sd {val:.3f}  ({pair})", transform=ax.transAxes, fontsize=7.5,
+        ax.text(0, 1.025, f"rms diff/sd {val:.3f}  ({pair})", transform=ax.transAxes, fontsize=7.5,
                 color=MUTED, va="bottom")
         ax.set_xlim(0, 1)
         if r == len(rows) - 1:
@@ -310,6 +310,11 @@ def plot(path, u, curves, picks, genes, title=""):
     plt.close(fig)
 
 
+def sample_name(n_genes, seed):
+    """Subfolder per axis sample: genes<n>_seed<s>, or genes-all (no sampling)."""
+    return f"genes{n_genes}_seed{seed}" if n_genes else "genes-all"
+
+
 def run(dataset, tool, run_names, lineages=None, output=OUTPUT, domain_run=None, n_genes=500,
         n_plot=9, seed=0):
     dirs = resolve_runs(output, dataset, run_names, domain_run)
@@ -317,8 +322,9 @@ def run(dataset, tool, run_names, lineages=None, output=OUTPUT, domain_run=None,
     if dom:                                         # shared domain run: drop it from the keys
         dirs = {k.split("/", 1)[1]: v for k, v in dirs.items()}
     labels = short_labels(list(dirs))               # display names in tables and plots
-    base = os.path.join(output, dataset, "compare_pygam", *([dom] if dom else []), tag)
-    runs.write_config(base, stage="compare_pygam", dataset=dataset, tool=tool,
+    base = os.path.join(output, dataset, "compare_pygam", *([dom] if dom else []), tag,
+                        sample_name(n_genes, seed))
+    write_config(base, stage="compare_pygam", dataset=dataset, tool=tool,
                       domain_run=dom, runs=list(dirs), labels=labels,
                       config=dict(n_genes=n_genes, n_plot=n_plot, seed=seed))
     dirs = {labels[k]: v for k, v in dirs.items()}
@@ -365,7 +371,7 @@ def run_one(code, dirs, out_dir, n_genes=500, n_plot=9, seed=0):
 
     summary = pd.DataFrame([dict(
         pair=pair, modality=m, n_axes=len(s), rmse_sd_median=s.rmse_sd.median(),
-        rmse_sd_q90=s.rmse_sd.quantile(0.9), frac_rmse_sd_lt_0_1=float((s.rmse_sd < 0.1).mean()),
+        rmse_sd_q90=s.rmse_sd.quantile(0.9), frac_rmse_sd_lt_0_1=float((s.rmse_sd.dropna() < 0.1).mean()),
         curve_corr_median=s.curve_corr.median(), abs_edf_diff_median=s.edf_diff.abs().median(),
         abs_edf_diff_max=s.edf_diff.abs().max(), **f_metrics(s))
         for pair, sp in t.groupby("pair", sort=False)
@@ -390,7 +396,7 @@ def run_one(code, dirs, out_dir, n_genes=500, n_plot=9, seed=0):
             picks.append((int(r.gene_idx), j, tag, float(r.rmse_sd), r.pair))
     n_s = "all" if not n_genes else n_genes
     plot(os.path.join(out_dir, "curves.png"), u, curves, picks, genes,
-         f"{code}: example axes, worst to best disagreement (max curve difference / sd)")
+         f"{code}: example axes, worst to best disagreement (rms curve difference / data sd)")
     plot_F(os.path.join(out_dir, "F_scatter.png"), t, nulls,
            f"{code}: observed F per pair of engines ({n_s} axes per modality)")
 

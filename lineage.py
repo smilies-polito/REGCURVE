@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import glob
+import json
+import math
 import os
 import re
 import sys
@@ -12,7 +15,6 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 
-import runs
 import utils
 
 OUTPUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output")
@@ -24,6 +26,66 @@ TABLE_COLUMNS = ["code", "dataset", "tool", "lineage", "n_cells", "n_eff", "mass
                  "adequate", "reasons", "alpha", "n_basis", "beta", "q_lo", "q_hi",
                  "timestamp"]
 REASON_SEP = "; "
+CONFIG = "config.json"
+
+
+# ----------------------------------------------------------------- run folders
+# Every stage writes into a folder named after its own settings (all settings that change the
+# result, defaults included, as `key` + value joined by `_`), nested under the run it read:
+#   <output>/<dataset>/lineage_domain/<domain run>/
+#   <output>/<dataset>/lineage_fit/<domain run>/<engine>/<fit run>/      (lineage_fit*.py)
+#   <output>/<dataset>/gene_labels/<domain run>/<engine>/<fit run>/<label run>/
+# Each script names its own folder; the helpers below are the pieces they share.
+
+def fmt(v) -> str:
+    """Shortest exact text of a setting in a run name; an unset value is `-none`."""
+    if v is None or (isinstance(v, float) and math.isnan(v)):
+        return "-none"
+    if isinstance(v, bool):
+        return str(v).lower()
+    if isinstance(v, float):
+        return f"{v:.12g}"
+    return str(v)
+
+
+def run_name(p: dict) -> str:
+    """Name of a lineage domain run, e.g. alpha0.1_K20_beta10_qlo0.01_qhi0.99."""
+    return (f"alpha{fmt(float(p['alpha']))}_K{int(p['n_basis'])}_beta{fmt(float(p['beta']))}"
+            f"_qlo{fmt(float(p['q_lo']))}_qhi{fmt(float(p['q_hi']))}")
+
+
+def domain_dir(output: str, dataset: str, domain_run: str) -> str:
+    return os.path.join(output, dataset, "lineage_domain", domain_run)
+
+
+def write_config(folder: str, **content) -> None:
+    """config.json of a run folder: its full settings and the runs it was built from."""
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, CONFIG), "w") as fh:
+        json.dump(content, fh, indent=2,
+                  default=lambda x: x.item() if hasattr(x, "item") else str(x))
+
+
+def choose_run(found: list, what: str, where: str, flag: str) -> str:
+    if len(found) == 1:
+        return found[0]
+    if not found:
+        raise FileNotFoundError(f"no {what} in {where}")
+    raise ValueError(f"several {what}s in {where}; pick one with {flag}:\n  "
+                     + "\n  ".join(found))
+
+
+def resolve_domain_run(output: str, dataset: str, domain_run: str | None = None) -> str:
+    """The given domain run (checked), or the only one holding lineage files."""
+    root = os.path.join(output, dataset, "lineage_domain")
+    if domain_run:
+        if not os.path.isdir(os.path.join(root, domain_run)):
+            raise FileNotFoundError(f"no domain run {os.path.join(root, domain_run)} --- run "
+                                    f"python lineage.py with these settings first")
+        return domain_run
+    found = sorted(os.path.basename(d) for d in glob.glob(os.path.join(root, "*"))
+                   if os.path.isdir(d) and glob.glob(os.path.join(d, "*.h5ad")))
+    return choose_run(found, "domain run", root, "--domain-run")
 
 
 def experiment_code(dataset: str, tool: str, lineage: str) -> str:
@@ -228,7 +290,7 @@ def run(dataset: str, tool: str, output: str = OUTPUT, **params) -> dict:
     """S2 for every lineage of output/<dataset>/greta_input_<tool>.h5mu (read only).
 
     Writes output/<dataset>/lineage_domain/<domain run>/<code>.h5ad per lineage, config.json and
-    the run's domain.tsv; the domain run is named after the parameters (runs.domain_run_name).
+    the run's domain.tsv; the domain run is named after the parameters (run_name).
     Returns {code: path of the lineage file}.
     """
     import mudata as md
@@ -246,9 +308,9 @@ def run(dataset: str, tool: str, output: str = OUTPUT, **params) -> dict:
     domains = LineageDomain.all(mdata, **params)
     timestamp = datetime.now().isoformat(timespec="seconds")
 
-    run_name = runs.domain_run_name(params)
-    out_dir = runs.domain_dir(output, dataset, run_name)
-    runs.write_config(out_dir, stage="lineage_domain", run=run_name, dataset=dataset,
+    name = run_name(params)
+    out_dir = domain_dir(output, dataset, name)
+    write_config(out_dir, stage="lineage_domain", run=name, dataset=dataset,
                       config=params)
     written = {}
     for name, d in domains.items():
