@@ -1,9 +1,44 @@
+"""
+S3b -- gene labels: which genes change along each lineage (gene-level screen).
+
+For every gene of a fit run (regcurve or mgcv):
+
+1. Testable axes: the axis applies (D needs an enhancer link), its weighted detection is at
+   least min_detect, the engine fitted it (finite edf: mgcv can fail a fit) and it has at least
+   one finite null F value.
+2. Per-axis permutation p-values from the observed F and its B permutation nulls:
+       binned  null F values pooled over the tested axes of the same modality and detection bin
+               (n_bins equal-count bins; n_bins = 1 pools the whole modality). Assumes the null
+               distribution of F is the same within a bin; smallest p ~ 1 / (1 + B * axes per bin).
+       gene    each axis against its own B null values only: p = (1 + #{F*_b >= F}) / (1 + B_valid).
+               No pooling assumption; smallest p = 1 / (1 + B), so it needs B >= 1000.
+   Non-finite null values (permuted fits with edf <= 1) are left out; this is slightly conservative.
+3. Gene-level screen: Simes p-value over the tested axes of each gene, then Benjamini-Hochberg
+   across the genes with at least one tested axis; screened = q < alpha. At most a fraction alpha
+   of the screened genes are expected to be non-dynamic on every axis. No claim is made per axis.
+4. Optional per-axis confirmation (confirm = holm): Holm at alpha within each screened gene.
+   Off by default. It is needed only to rebuild the old pipeline's flattened portraits
+   (portraits.py --flatten); its per-axis calls carry the power imbalance between E and P/D.
+
+Axis states in the label table: n/a (D without an enhancer link), untested, tested
+(confirm = none) or flat / dynamic (confirm = holm).
+
+Outputs: <output>/<dataset>/gene_labels/<domain run>/<engine>/<fit run>/<label run>/
+    <code>.h5ad (obs = label table), <code>_not_screened.tsv, gene_labels.tsv,
+    gene_labels_detection.tsv, config.json
+Portraits are built by portraits.py, not here.
+
+    python gene_labels.py --dataset share_seq --tool palantir --fit-run mgcv/<fit run>
+    python gene_labels.py ... --pvalue gene                  # fits with --n-perm >= 1000
+    python gene_labels.py ... --confirm holm                 # for portraits.py --flatten
+"""
 from __future__ import annotations
 
 import argparse
 import glob
 import os
 import sys
+import warnings
 from dataclasses import asdict, dataclass
 from datetime import datetime
 
@@ -12,23 +47,28 @@ import numpy as np
 import pandas as pd
 
 import utils
-from lineage import OUTPUT, TOOLS
-from lineage_fit import DEGREE, MODALITIES, remove, write_table
+from lineage import OUTPUT, TOOLS, choose_run, fmt, resolve_domain_run, write_config
+from lineage_fit import DEGREE, MODALITIES, fit_dir, write_table
 
-DETECTION_BINS = 10
-CATEGORIES = ("none", "E", "P", "D", "EP", "ED", "PD", "EPD")
-SYMBOL = {"dynamic": "+", "flat": "-", "untested": ".", "n/a": "x"}
-TABLE = "gene_labels.tsv"
+PVALUE_MODES = ("binned", "gene")
+CONFIRM_MODES = ("none", "holm")
+GENE_MODE_MIN_B = 1000
+AMPLITUDE_GRID = 100                       # points of u for the descriptive amplitude column
+CATEGORIES = ("untested", "not_screened", "screened", "unconfirmed",
+              "E", "P", "D", "EP", "ED", "PD", "EPD")
+SYMBOL = {"dynamic": "+", "flat": "-", "tested": "o", "untested": ".", "n/a": "x"}
+TABLE = "gene_labels.tsv"                       # both tables: one per label run folder
 DETECTION_TABLE = "gene_labels_detection.tsv"
-TABLE_COLUMNS = (["code", "dataset", "tool", "lineage", "status", "reasons", "n_genes"]
+TABLE_COLUMNS = ([ "code", "dataset", "tool", "lineage", "status", "reasons", "n_genes",
+                   "n_tested_genes", "n_screened_genes"]
                  + [f"n_{c}" for c in CATEGORIES]
-                 + [f"n_{c}_complete" for c in CATEGORIES]
-                 + ["n_non_dynamic", "n_screened_unconfirmed"]
                  + [f"n_tested_{m}" for m in MODALITIES]
+                 + [f"n_no_null_{m}" for m in MODALITIES]
+                 + [f"n_unfitted_{m}" for m in MODALITIES]
+                 + [f"n_at_floor_{m}" for m in MODALITIES]
                  + [f"n_edge_{m}" for m in MODALITIES]
-                 + [f"s_{m}" for m in MODALITIES]
-                 + ["portraits", "alpha", "min_detect", "n_grid", "n_perm", "fit_timestamp",
-                    "timestamp"])
+                 + ["p_floor", "pvalue", "n_bins", "confirm", "alpha", "min_detect", "n_perm",
+                    "fit_timestamp", "timestamp"])
 DETECTION_COLUMNS = ["code", "dataset", "tool", "lineage", "category", "modality", "n_genes",
                      "detect_median", "detect_q25", "detect_q75", "frac_tested", "frac_na"]
 
@@ -37,23 +77,100 @@ DETECTION_COLUMNS = ["code", "dataset", "tool", "lineage", "category", "modality
 class LabelConfig:
     alpha: float = 0.05
     min_detect: float = 0.05
-    n_grid: int = 100
+    pvalue: str = "binned"
+    n_bins: int = 10
+    confirm: str = "none"
 
     def __post_init__(self):
         if not 0.0 < self.alpha < 1.0:
             raise ValueError(f"alpha must be in (0, 1), got {self.alpha}")
         if not 0.0 <= self.min_detect <= 1.0:
             raise ValueError(f"min_detect must be in [0, 1], got {self.min_detect}")
-        if int(self.n_grid) < 2:
-            raise ValueError(f"n_grid must be >= 2, got {self.n_grid}")
+        if self.pvalue not in PVALUE_MODES:
+            raise ValueError(f"pvalue must be one of {PVALUE_MODES}, got {self.pvalue!r}")
+        if int(self.n_bins) < 1:
+            raise ValueError(f"n_bins must be >= 1, got {self.n_bins}")
+        if self.confirm not in CONFIRM_MODES:
+            raise ValueError(f"confirm must be one of {CONFIRM_MODES}, got {self.confirm!r}")
 
     def check_n_perm(self, n_perm: int, source: str) -> None:
-        if n_perm * self.alpha < 1.0 - 1e-9:
-            raise ValueError(f"{source}: n_perm = {n_perm} is below 1/alpha = {1.0 / self.alpha:g} "
-                             f"(alpha = {self.alpha}): the smallest permutation p-value could "
-                             f"not reach alpha")
+        """gene mode: an axis's own B nulls must be able to reach alpha. Not needed when binned,
+        where a bin pools B x (axes in the bin) null values."""
+        if self.pvalue == "gene" and n_perm * self.alpha < 1.0 - 1e-9:
+            raise ValueError(f"{source}: n_perm = {n_perm} is below 1/alpha = {1.0 / self.alpha:g}: "
+                             f"with --pvalue gene the smallest p-value could not reach alpha; use "
+                             f"--pvalue binned or refit with more permutations")
 
 
+def run_name(c: dict) -> str:
+    """Name of a label run, e.g. alpha0.05_det0.05_pvbinned10_confirmnone, alpha0.05_det0.05_pvgene_confirmholm."""
+    pv = f"binned{fmt(int(c['n_bins']))}" if c["pvalue"] == "binned" else "gene"
+    return f"alpha{fmt(c['alpha'])}_det{fmt(c['min_detect'])}_pv{pv}_confirm{c['confirm']}"
+
+
+# ===================================================================== p-values
+def binned_pvalues(F, F_null, detect, n_bins: int) -> tuple[np.ndarray, np.ndarray]:
+    """Null values pooled within detection bins (the rule of utils.permutation_pvalues).
+
+    F (m,), F_null (m, B). Returns p and each axis's smallest attainable p. A non-finite F gets
+    p = 1; a bin with no finite null value gets p = NaN.
+    """
+    F = np.asarray(F, dtype=np.float64)
+    F_null = np.asarray(F_null, dtype=np.float64).reshape(F.size, -1)
+    p, floor = np.ones(F.size), np.full(F.size, np.nan)
+    bins = utils.detection_bins(detect, n_bins)
+    for b in np.unique(bins):
+        idx = np.flatnonzero(bins == b)
+        pool = F_null[idx].ravel()
+        pool = np.sort(pool[np.isfinite(pool)])
+        if pool.size == 0:
+            p[idx] = np.nan
+            continue
+        f = F[idx]
+        ok = np.isfinite(f)
+        p_b = np.ones(idx.size)
+        p_b[ok] = (1.0 + pool.size - np.searchsorted(pool, f[ok], side="left")) / (1.0 + pool.size)
+        p[idx] = p_b
+        floor[idx] = 1.0 / (1.0 + pool.size)
+    return p, floor
+
+
+def gene_pvalues(F, F_null) -> tuple[np.ndarray, np.ndarray]:
+    """Each axis against its own null values: p = (1 + #{F*_b >= F}) / (1 + B_valid).
+
+    F (m,), F_null (m, B). A non-finite F gets p = 1; no finite null value gives p = NaN.
+    """
+    F = np.asarray(F, dtype=np.float64)
+    F_null = np.asarray(F_null, dtype=np.float64).reshape(F.size, -1)
+    valid = np.isfinite(F_null)
+    n_valid = valid.sum(1)
+    with np.errstate(invalid="ignore"):
+        n_ge = (np.where(valid, F_null, -np.inf) >= F[:, None]).sum(1)
+    p = (1.0 + n_ge) / (1.0 + n_valid)
+    p[~np.isfinite(F)] = 1.0
+    p[n_valid == 0] = np.nan
+    return p, 1.0 / (1.0 + n_valid)
+
+
+def axis_pvalues(fit: ad.AnnData, tested: np.ndarray, cfg: LabelConfig):
+    """(G, 3) permutation p-values and attainable minima; NaN where the axis is not tested."""
+    p = np.full(tested.shape, np.nan)
+    floor = np.full(tested.shape, np.nan)
+    for j, m in enumerate(MODALITIES):
+        idx = np.flatnonzero(tested[:, j])
+        if not idx.size:
+            continue
+        F = fit.obs[f"F_{m}"].to_numpy(dtype=np.float64)[idx]
+        F_null = np.asarray(fit.obsm[f"F_null_{m}"], dtype=np.float64)[idx]      # (m, B)
+        if cfg.pvalue == "gene":
+            p[idx, j], floor[idx, j] = gene_pvalues(F, F_null)
+        else:
+            det = fit.obs[f"detect_{m}"].to_numpy(dtype=np.float64)[idx]
+            p[idx, j], floor[idx, j] = binned_pvalues(F, F_null, det, cfg.n_bins)
+    return p, floor
+
+
+# ======================================================================= labels
 def simes(p: np.ndarray, tested: np.ndarray) -> np.ndarray:
     """Simes p-value of each row over its tested entries; NaN for rows with none tested."""
     k = tested.sum(1)
@@ -80,21 +197,9 @@ def holm(p: np.ndarray, tested: np.ndarray, alpha: float) -> np.ndarray:
     return out
 
 
-def axis_pvalues(fit: ad.AnnData, tested: np.ndarray) -> np.ndarray:
-    """(G, 3) permutation p-values; NaN where the axis is not tested."""
-    p = np.full(tested.shape, np.nan)
-    for j, m in enumerate(MODALITIES):
-        idx = np.flatnonzero(tested[:, j])
-        if idx.size:
-            F = fit.obs[f"F_{m}"].to_numpy(dtype=np.float64)[idx]
-            F_null = np.asarray(fit.obsm[f"F_null_{m}"], dtype=np.float64)[idx].T     # (B, m)
-            det = fit.obs[f"detect_{m}"].to_numpy(dtype=np.float64)[idx]
-            p[idx, j] = utils.permutation_pvalues(F, F_null, det, DETECTION_BINS)
-    return p
-
-
-def label_genes(p: np.ndarray, tested: np.ndarray, applicable: np.ndarray, alpha: float) -> dict:
-    """Screen (Simes + BH) and confirm (Holm); per-axis states and per-gene labels."""
+def label_genes(p: np.ndarray, tested: np.ndarray, applicable: np.ndarray, alpha: float,
+                confirm: str = "none") -> dict:
+    """Screen (Simes + BH); with confirm = holm, also per-axis Holm within screened genes."""
     G = p.shape[0]
     has = tested.any(1)
     p_screen = simes(p, tested)
@@ -102,63 +207,65 @@ def label_genes(p: np.ndarray, tested: np.ndarray, applicable: np.ndarray, alpha
     if has.any():
         q_screen[has] = utils.bh(p_screen[has])
     screened = has & (np.nan_to_num(q_screen, nan=1.0) < alpha)
-    dynamic = holm(p, tested, alpha) & screened[:, None]
-    state = np.where(~applicable, "n/a",
-                     np.where(~tested, "untested", np.where(dynamic, "dynamic", "flat")))
-    names = np.array(MODALITIES)
-    category = np.array(["".join(names[row]) or "none" for row in dynamic], dtype=object)
+    category = np.where(~has, "untested", np.where(~screened, "not_screened", "screened")).astype(object)
+    if confirm == "holm":
+        dynamic = holm(p, tested, alpha) & screened[:, None]
+        state = np.where(~applicable, "n/a",
+                         np.where(~tested, "untested", np.where(dynamic, "dynamic", "flat")))
+        names = np.array(MODALITIES)
+        combo = np.array(["".join(names[row]) for row in dynamic], dtype=object)
+        category = np.where(screened & (combo == ""), "unconfirmed",
+                            np.where(screened, combo, category)).astype(object)
+        n_dynamic = dynamic.sum(1)
+    else:
+        state = np.where(~applicable, "n/a", np.where(~tested, "untested", "tested"))
+        n_dynamic = np.full(G, -1)                   # no per-axis calls
     pattern = np.array(["".join(f"{m}{SYMBOL[s]}" for m, s in zip(MODALITIES, row))
                         for row in state], dtype=object)
-    return dict(p_screen=p_screen, q_screen=q_screen, screened=screened, dynamic=dynamic,
-                state=state, category=category, n_dynamic=dynamic.sum(1), pattern=pattern,
-                complete=(tested | ~applicable).all(1))
+    return dict(p_screen=p_screen, q_screen=q_screen, screened=screened, state=state,
+                category=category, n_dynamic=n_dynamic, pattern=pattern, has=has)
 
 
-def fitted_curves(fit: ad.AnnData, u: np.ndarray) -> np.ndarray:
-    """(G, len(u), 3) curves rebuilt from the coefficients, before any flattening."""
+def fitted_amplitude(fit: ad.AnnData) -> np.ndarray:
+    """(G, 3) max - min of the fitted curves on AMPLITUDE_GRID points of u (descriptive)."""
     meta = fit.uns["lineage_fit"]
+    u = utils.u_grid(float(meta["q_lo"]), float(meta["q_hi"]), AMPLITUDE_GRID)
     K = int(meta["K"])
-    Bg = utils.bspline_basis(u, np.asarray(meta["knots"], dtype=np.float64), DEGREE).toarray()
+    Bg = utils.bspline_basis(u, np.asarray(meta["knots"], dtype=np.float64),
+                             int(meta.get("degree", DEGREE))).toarray()
     coef = np.asarray(fit.X, dtype=np.float64).reshape(fit.n_obs, len(MODALITIES), K)
-    return np.einsum("pk,gmk->gpm", Bg, coef)
-
-
-def modality_scales(amplitude: np.ndarray, tested: np.ndarray) -> tuple[np.ndarray, list]:
-    """s_m = median amplitude over tested axes of m, and the modalities left undefined."""
-    scale = np.full(len(MODALITIES), np.nan)
-    missing = []
-    for j, m in enumerate(MODALITIES):
-        if tested[:, j].any():
-            scale[j] = float(np.median(amplitude[tested[:, j], j]))
-        if not (np.isfinite(scale[j]) and scale[j] > 0):
-            missing.append(m)
-    return scale, missing
+    C = np.einsum("pk,gmk->gpm", Bg, coef)
+    return C.max(1) - C.min(1)                      # NaN where an mgcv fit failed
 
 
 def label_lineage(fit: ad.AnnData, cfg: LabelConfig, timestamp: str) -> dict:
-    """Labeling for one fit file. Returns the label table, portraits (or None) and report rows."""
+    """Labels of one fit file: the label table and its report rows."""
     meta = fit.uns["lineage_fit"]
-    cfg.check_n_perm(int(meta["n_perm"]), str(meta["code"]))
+    n_perm = int(meta["n_perm"])
+    cfg.check_n_perm(n_perm, str(meta["code"]))
     obs = fit.obs
     detect = np.column_stack([obs[f"detect_{m}"].to_numpy(dtype=np.float64) for m in MODALITIES])
+    edf = np.column_stack([obs[f"edf_{m}"].to_numpy(dtype=np.float64) for m in MODALITIES])
     has_link = obs["has_enhancer_link"].to_numpy(dtype=bool)
     applicable = np.ones_like(detect, dtype=bool)
     applicable[:, MODALITIES.index("D")] = has_link
-    tested = applicable & (detect >= cfg.min_detect)
+    detected = applicable & (detect >= cfg.min_detect)
+    unfitted = detected & ~np.isfinite(edf)
+    tested = detected & np.isfinite(edf)
 
-    p = axis_pvalues(fit, tested)
-    lab = label_genes(p, tested, applicable, cfg.alpha)
-
-    u = utils.u_grid(float(meta["q_lo"]), float(meta["q_hi"]), cfg.n_grid)
-    curves = fitted_curves(fit, u)
-    amplitude = curves.max(1) - curves.min(1)                                   # (G, 3)
-    scale, missing = modality_scales(amplitude, tested)
+    p, floor = axis_pvalues(fit, tested, cfg)
+    no_null = tested & ~np.isfinite(p)
+    tested &= np.isfinite(p)
+    at_floor = tested & (p <= floor * (1.0 + 1e-9))
+    lab = label_genes(p, tested, applicable, cfg.alpha, cfg.confirm)
+    amplitude = fitted_amplitude(fit)
 
     table = pd.DataFrame(index=obs.index.copy())
     for j, m in enumerate(MODALITIES):
         table[f"detect_{m}"] = detect[:, j]
         table[f"state_{m}"] = lab["state"][:, j]
         table[f"p_{m}"] = p[:, j]
+        table[f"p_floor_{m}"] = floor[:, j]
         table[f"amplitude_{m}"] = amplitude[:, j]
         table[f"mean_{m}"] = obs[f"mean_{m}"].to_numpy(dtype=np.float64)
         table[f"lam_edge_{m}"] = obs[f"lam_edge_{m}"].to_numpy(dtype=bool)
@@ -168,35 +275,24 @@ def label_lineage(fit: ad.AnnData, cfg: LabelConfig, timestamp: str) -> dict:
     table["category"] = pd.Categorical(lab["category"], categories=list(CATEGORIES))
     table["n_dynamic"] = lab["n_dynamic"]
     table["pattern"] = lab["pattern"]
-    table["complete"] = lab["complete"]
     table["has_enhancer_link"] = has_link
-
-    reasons = [f"modality scale s_{m} undefined (no tested {m} axis or zero median amplitude); "
-               f"portraits skipped" for m in missing]
-    dyn = lab["n_dynamic"] >= 1
-    portraits = None
-    if not missing:
-        portraits = curves[dyn].copy()
-        for j, m in enumerate(MODALITIES):
-            flat = ~lab["dynamic"][dyn, j]
-            portraits[flat, :, j] = table[f"mean_{m}"].to_numpy()[dyn][flat][:, None]
-            portraits[:, :, j] /= scale[j]
 
     cat = table["category"].astype(str).to_numpy()
     row = dict(code=meta["code"], dataset=meta["dataset"], tool=meta["tool"],
-               lineage=meta["lineage"], status="labelled", reasons="; ".join(reasons),
-               n_genes=int(fit.n_obs), n_non_dynamic=int((~dyn).sum()),
-               n_screened_unconfirmed=int((lab["screened"] & ~dyn).sum()),
-               portraits=portraits is not None, alpha=cfg.alpha, min_detect=cfg.min_detect,
-               n_grid=cfg.n_grid, n_perm=int(meta["n_perm"]), fit_timestamp=meta["timestamp"],
+               lineage=meta["lineage"], status="labelled", reasons="", n_genes=int(fit.n_obs),
+               n_tested_genes=int(lab["has"].sum()), n_screened_genes=int(lab["screened"].sum()),
+               p_floor=float(np.nanmin(floor[tested])) if tested.any() else np.nan,
+               pvalue=cfg.pvalue, n_bins=int(cfg.n_bins), confirm=cfg.confirm, alpha=cfg.alpha,
+               min_detect=cfg.min_detect, n_perm=n_perm, fit_timestamp=meta["timestamp"],
                timestamp=timestamp)
     for c in CATEGORIES:
         row[f"n_{c}"] = int((cat == c).sum())
-        row[f"n_{c}_complete"] = int(((cat == c) & lab["complete"]).sum())
     for j, m in enumerate(MODALITIES):
         row[f"n_tested_{m}"] = int(tested[:, j].sum())
+        row[f"n_no_null_{m}"] = int(no_null[:, j].sum())
+        row[f"n_unfitted_{m}"] = int(unfitted[:, j].sum())
+        row[f"n_at_floor_{m}"] = int(at_floor[:, j].sum())
         row[f"n_edge_{m}"] = int((table[f"lam_edge_{m}"].to_numpy() & tested[:, j]).sum())
-        row[f"s_{m}"] = float(scale[j])
 
     det_rows = []
     for c in CATEGORIES:
@@ -212,139 +308,140 @@ def label_lineage(fit: ad.AnnData, cfg: LabelConfig, timestamp: str) -> dict:
                                  detect_q75=float(np.quantile(d, 0.75)),
                                  frac_tested=float(tested[sel, j].mean()),
                                  frac_na=float((~applicable[sel, j]).mean())))
-    return dict(table=table, portraits=portraits, dynamic_mask=dyn, u=u, scale=scale,
-                reasons=reasons, row=row, det_rows=det_rows)
+    return dict(table=table, row=row, det_rows=det_rows)
 
 
-def label_paths(output: str, dataset: str, code: str) -> dict:
-    base = os.path.join(output, dataset)
-    return dict(labels=os.path.join(base, "gene_labels", f"{code}.h5ad"),
-                non_dynamic=os.path.join(base, "gene_labels", f"{code}_non_dynamic.tsv"),
-                portraits=os.path.join(base, "portraits", f"{code}.h5ad"))
+# ======================================================================= files
+def label_dir(output: str, dataset: str, domain_run: str, fit_run: str, label_run: str) -> str:
+    return os.path.join(output, dataset, "gene_labels", domain_run, fit_run, label_run)
 
 
-def write_lineage(res: dict, fit: ad.AnnData, cfg: LabelConfig, output: str) -> None:
+def resolve_fit_run(output: str, dataset: str, domain_run: str, fit_run: str | None = None) -> str:
+    """The given `<engine>/<name>` fit run (checked), or the only one there is."""
+    root = os.path.join(output, dataset, "lineage_fit", domain_run)
+    if fit_run:
+        if not os.path.isdir(os.path.join(root, fit_run)):
+            raise FileNotFoundError(f"no fit run {os.path.join(root, fit_run)}")
+        return fit_run
+    found = sorted(os.path.relpath(d, root) for d in glob.glob(os.path.join(root, "*", "*"))
+                   if os.path.isdir(d))
+    return choose_run(found, "fit run", root, "--fit-run")
+
+
+def label_paths(out_dir: str, code: str) -> dict:
+    return dict(labels=os.path.join(out_dir, f"{code}.h5ad"),
+                not_screened=os.path.join(out_dir, f"{code}_not_screened.tsv"))
+
+
+def write_lineage(res: dict, fit: ad.AnnData, cfg: LabelConfig, out_dir: str) -> None:
     meta = fit.uns["lineage_fit"]
-    paths = label_paths(output, str(meta["dataset"]), str(meta["code"]))
-    os.makedirs(os.path.dirname(paths["labels"]), exist_ok=True)
-    ids = dict(code=meta["code"], dataset=meta["dataset"], tool=meta["tool"],
-               lineage=meta["lineage"], fit_timestamp=meta["timestamp"],
-               timestamp=res["row"]["timestamp"])
-
+    paths = label_paths(out_dir, str(meta["code"]))
+    os.makedirs(out_dir, exist_ok=True)
     lab = ad.AnnData(obs=res["table"])
-    lab.uns["gene_labels"] = dict(**ids, config=asdict(cfg), n_perm=int(meta["n_perm"]),
-                                  modality_scale=np.asarray(res["scale"], dtype=np.float64),
-                                  portraits=res["portraits"] is not None,
-                                  reasons="; ".join(res["reasons"]), modalities=list(MODALITIES))
+    lab.uns["gene_labels"] = dict(code=meta["code"], dataset=meta["dataset"], tool=meta["tool"],
+                                  lineage=meta["lineage"], fit_timestamp=meta["timestamp"],
+                                  timestamp=res["row"]["timestamp"], config=asdict(cfg),
+                                  n_perm=int(meta["n_perm"]), modalities=list(MODALITIES))
     lab.write_h5ad(paths["labels"], compression="gzip")
-
     t = res["table"]
-    nd = t.loc[t["n_dynamic"] == 0, [f"{k}_{m}" for m in MODALITIES for k in ("detect", "state")]
-               + ["screened", "pattern", "complete"]]
-    nd.to_csv(paths["non_dynamic"], sep="\t", index_label="gene")
-
-    if res["portraits"] is None:
-        remove(paths["portraits"])
-        print(f"{meta['lineage']}: no portraits: {'; '.join(res['reasons'])}")
-        return
-    P = len(res["u"])
-    var = pd.DataFrame(dict(modality=np.repeat(MODALITIES, P), u=np.tile(res["u"], 3)),
-                       index=[f"{m}_{i:03d}" for m in MODALITIES for i in range(P)])
-    X = res["portraits"].transpose(0, 2, 1).reshape(-1, 3 * P).astype(np.float32)
-    por = ad.AnnData(X=X, obs=t.loc[res["dynamic_mask"]].copy(), var=var)
-    por.layers["fitted"] = X.copy()
-    por.uns.update(**ids, u_grid=np.asarray(res["u"]), modalities=list(MODALITIES),
-                   modality_scale=np.asarray(res["scale"], dtype=np.float64), source="gene_labels")
-    os.makedirs(os.path.dirname(paths["portraits"]), exist_ok=True)
-    por.write_h5ad(paths["portraits"], compression="gzip")
+    t.loc[~t["screened"].to_numpy(dtype=bool),
+          ["category", "pattern"] + [f"{k}_{m}" for m in MODALITIES for k in ("detect", "p")]
+          ].to_csv(paths["not_screened"], sep="\t", index_label="gene")
 
 
-def _fit_files(output: str, dataset: str, tool: str) -> list:
-    return sorted(glob.glob(os.path.join(output, dataset, "lineage_fit", f"{dataset}-{tool}-*.h5ad")))
+def _fit_files(folder: str, dataset: str, tool: str) -> list:
+    return sorted(glob.glob(os.path.join(folder, f"{dataset}-{tool}-*.h5ad")))
 
 
-OUTPUT_FOLDERS = ("gene_labels", "portraits")
+def clear_outputs(out_dir: str, dataset: str, tool: str) -> None:
+    """Delete every label file of (dataset, tool) in this label run (the previous run with the
+    same settings), including the portraits/ folder older versions wrote."""
+    for folder in (out_dir, os.path.join(out_dir, "portraits")):
+        for f in glob.glob(os.path.join(folder, f"{dataset}-{tool}-*")):
+            os.remove(f)
 
 
-def _label_files(output: str, dataset: str, tool: str) -> list:
-    """Label and portrait files of (dataset, tool), whether or not a fit file backs them."""
-    base = os.path.join(output, dataset)
-    return sorted(f for folder in OUTPUT_FOLDERS
-                  for f in glob.glob(os.path.join(base, folder, f"{dataset}-{tool}-*")))
-
-
-def clear_outputs(output: str, dataset: str, tool: str) -> None:
-    """Delete every label and portrait file of (dataset, tool): the previous run."""
-    for f in _label_files(output, dataset, tool):
-        os.remove(f)
-
-
-def run(dataset: str, tool: str, output: str = OUTPUT, **cfg) -> dict:
-    """For every fit file of (dataset, tool); replaces that pair's previous outputs."""
+def run(dataset: str, tool: str, output: str = OUTPUT, domain_run: str | None = None,
+        fit_run: str | None = None, **cfg) -> dict:
+    """For every fit file of (dataset, tool) in one fit run; replaces that pair's previous
+    outputs in the label run folder (named after the settings, see run_name)."""
     config = LabelConfig(**cfg)
     if tool not in TOOLS:
         raise ValueError(f"tool must be one of {TOOLS}, got {tool!r}")
-    files = _fit_files(output, dataset, tool)
+    domain_run = resolve_domain_run(output, dataset, domain_run)
+    fit_run = resolve_fit_run(output, dataset, domain_run, fit_run)
+    in_dir = fit_dir(output, dataset, domain_run, fit_run)
+    label_run = run_name(asdict(config))
+    out_dir = label_dir(output, dataset, domain_run, fit_run, label_run)
+    files = _fit_files(in_dir, dataset, tool)
     if not files:
-        clear_outputs(output, dataset, tool)       
-        for name, cols in ((TABLE, TABLE_COLUMNS), (DETECTION_TABLE, DETECTION_COLUMNS)):
-            if os.path.exists(os.path.join(output, name)):
-                write_table(os.path.join(output, name), pd.DataFrame(columns=cols), dataset,
-                            tool, cols)
-        raise FileNotFoundError(f"no fit file in {os.path.join(output, dataset, 'lineage_fit')} "
-                                f"for {dataset}/{tool} --- run python lineage_fit.py "
-                                f"--dataset {dataset} --tool {tool} first")
+        raise FileNotFoundError(f"no fit file in {in_dir} for {dataset}/{tool} --- run "
+                                f"python lineage_fit.py --dataset {dataset} --tool {tool} first")
     fits = [ad.read_h5ad(f) for f in files]
     for f in fits:                                   # validate everything before deleting
         config.check_n_perm(int(f.uns["lineage_fit"]["n_perm"]), str(f.uns["lineage_fit"]["code"]))
-    clear_outputs(output, dataset, tool)
+    if config.pvalue == "gene":
+        low = sorted({int(f.uns["lineage_fit"]["n_perm"]) for f in fits
+                      if int(f.uns["lineage_fit"]["n_perm"]) < GENE_MODE_MIN_B})
+        if low:
+            warnings.warn(f"--pvalue gene with B = {low}: the smallest p-value is "
+                          f"{1.0 / (1 + low[0]):.3g}, so after Simes and BH few genes can pass. "
+                          f"Refit with --n-perm >= {GENE_MODE_MIN_B} or use --pvalue binned")
+    clear_outputs(out_dir, dataset, tool)
+    write_config(out_dir, stage="gene_labels", run=label_run, dataset=dataset,
+                 domain_run=domain_run, fit_run=fit_run, config=asdict(config))
 
     timestamp = datetime.now().isoformat(timespec="seconds")
     rows, det_rows = {}, []
     for fit in fits:
         res = label_lineage(fit, config, timestamp)
-        write_lineage(res, fit, config, output)
+        write_lineage(res, fit, config, out_dir)
         r = res["row"]
         rows[r["code"]] = r
         det_rows += res["det_rows"]
-        counts = ", ".join(f"{c} {r[f'n_{c}']}" for c in CATEGORIES)
-        print(f"{r['lineage']}: {counts}; screened but unconfirmed "
-              f"{r['n_screened_unconfirmed']}")
+        counts = ", ".join(f"{c} {r[f'n_{c}']}" for c in CATEGORIES if r[f"n_{c}"])
+        floors = "/".join(str(r[f"n_at_floor_{m}"]) for m in MODALITIES)
+        print(f"{r['lineage']}: screened {r['n_screened_genes']} of {r['n_tested_genes']} tested "
+              f"genes ({counts}); smallest attainable p {r['p_floor']:.3g}, axes at it E/P/D "
+              f"{floors}")
 
-    write_table(os.path.join(output, TABLE), pd.DataFrame(list(rows.values())), dataset, tool,
+    write_table(os.path.join(out_dir, TABLE), pd.DataFrame(list(rows.values())), dataset, tool,
                 TABLE_COLUMNS)
-    write_table(os.path.join(output, DETECTION_TABLE), pd.DataFrame(det_rows), dataset, tool,
+    write_table(os.path.join(out_dir, DETECTION_TABLE), pd.DataFrame(det_rows), dataset, tool,
                 DETECTION_COLUMNS)
-    print(f"updated {os.path.join(output, TABLE)} and {DETECTION_TABLE} "
-          f"({len(rows)} lineages for {dataset}/{tool})")
+    print(f"wrote {out_dir} ({len(rows)} lineages for {dataset}/{tool})")
     return rows
 
 
 if __name__ == "__main__":
     d = LabelConfig()
-    p = argparse.ArgumentParser()
-    p.add_argument("--dataset", type=str, default=None,
-                   help="dataset folder under output/ (default: every dataset with fit files)")
-    p.add_argument("--tool", type=str, default=None, choices=TOOLS,
-                   help="trajectory-inference tool (default: every tool with fit files)")
+    p = argparse.ArgumentParser(description="S3b gene-level dynamicity screen")
+    p.add_argument("--dataset", type=str, required=True)
+    p.add_argument("--tool", type=str, required=True, choices=TOOLS)
     p.add_argument("--output", type=str, default=OUTPUT,
                    help=f"output root holding the dataset folders (default: {OUTPUT})")
+    p.add_argument("--domain-run", type=str, default=None,
+                   help="lineage domain run folder (default: the only one there is)")
+    p.add_argument("--fit-run", type=str, default=None,
+                   help="fit run as <engine>/<name>, e.g. mgcv/perm1000_... (default: the only one)")
     p.add_argument("--alpha", type=float, default=d.alpha,
-                   help=f"FDR level of the screen and Holm level of the confirmation (default: {d.alpha})")
+                   help=f"FDR level of the screen (and Holm level with --confirm holm) "
+                        f"(default: {d.alpha})")
     p.add_argument("--min-detect", type=float, default=d.min_detect,
                    help=f"weighted detection needed to test an axis (default: {d.min_detect})")
-    p.add_argument("--n-grid", type=int, default=d.n_grid,
-                   help=f"grid points for amplitude and portraits (default: {d.n_grid})")
+    p.add_argument("--pvalue", default=d.pvalue, choices=PVALUE_MODES,
+                   help="binned: null pooled within detection bins; gene: each axis against its "
+                        f"own B nulls (needs B >= {GENE_MODE_MIN_B}) (default: {d.pvalue})")
+    p.add_argument("--n-bins", type=int, default=d.n_bins,
+                   help=f"detection bins per modality with --pvalue binned; 1 = one pool "
+                        f"(default: {d.n_bins})")
+    p.add_argument("--confirm", default=d.confirm, choices=CONFIRM_MODES,
+                   help="per-axis Holm within screened genes; needed only for portraits.py "
+                        f"--flatten (default: {d.confirm})")
     a = p.parse_args()
-    cfg = dict(alpha=a.alpha, min_detect=a.min_detect, n_grid=a.n_grid)
+    cfg = dict(alpha=a.alpha, min_detect=a.min_detect, pvalue=a.pvalue, n_bins=a.n_bins,
+               confirm=a.confirm)
     try:
-        LabelConfig(**cfg)
-    except ValueError as e:
-        sys.exit(f"error: {e}")
-    try:
-        run(a.dataset, a.tool, output=a.output, **cfg)
+        run(a.dataset, a.tool, output=a.output, domain_run=a.domain_run, fit_run=a.fit_run, **cfg)
     except (FileNotFoundError, ValueError, KeyError) as e:
         sys.exit(f"error: {e}")
-
-    
-    
