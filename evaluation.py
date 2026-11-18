@@ -2,26 +2,19 @@
 S7 + S8 -- descriptors and evaluation of one cluster run.
 
 Per set (one lineage, one dimension):
-    descriptors   timing in u of each used axis of each gene (u at the extreme, u at half change,
-                  width 10-90%, direction) and the order of half-change events (TimingDescriptors);
-                  energy share of each axis in the portrait (from portraits.py)
-    clusters      per cluster: size, medoid, median energy share per axis, share of members with
-                  per-axis p < 0.05 (descriptive), median strength, median u_half per axis,
-                  most frequent event order
-    chromatin     E-only portraits, same normalization, same distance, same technique and
-                  parameter: ARI with the 3D/2D clusters and the genes that change cluster
-                  (ChromatinValue). If they barely change, P and D add nothing.
+    dynamic axes  BH per lineage and modality over all genes with that axis tested, q < axis_alpha
+    descriptors   for each dynamic axis of each gene: direction, u at the largest change, u at half
+                  change, width 10-90%, return (about 0 sustained, about 1 transient), the order of
+                  half-change events with ties within order_tol, and the paired lag of each
+                  chromatin axis against E (negative: chromatin changes earlier)
+    clusters      size, medoid, share of genes in the majority direction, median u*, u_half, width
+                  and return per dynamic axis, most frequent event order, median paired lag with a
+                  bootstrap interval, phase shifts (elastic), and a rule-based descriptive name
     stability     re-clustering of gene subsamples on the stored distance (Stability)
-    decomposition (warping distances only) do "shape clusters x tertiles of u_half_E" reproduce
-                  the clusters of the l2 distance on the same portraits? (DecompositionCheck)
-    figures       choice of k, distance heatmap, clusters in 3D (3d sets), timing, agreement
-
-Not here: invariance to monotone transforms of pseudotime holds by construction (u is the
-weighted ECDF of tau, lineage.py); stability over cell resamples needs refitting.
+    figures       choice of k, distance heatmap, clusters in 3D (3d sets), timing, stability
 
 Outputs: <output>/<dataset>/evaluation/<...>/<cluster run>/<evaluation run>/
-    <set>_genes.tsv, <set>_clusters.tsv, <set>_chromatin_changed.tsv, figures/<set>/*,
-    evaluation.tsv, config.json
+    <set>_genes.tsv, <set>_clusters.tsv, figures/<set>/*, evaluation.tsv, config.json
 
     python evaluation.py --dataset share_seq --tool palantir
 """
@@ -33,50 +26,70 @@ import sys
 from dataclasses import asdict, dataclass
 from datetime import datetime
 
+import anndata as ad
 import numpy as np
 import pandas as pd
-from scipy.optimize import linear_sum_assignment
 from sklearn.metrics import adjusted_rand_score
 
 import runs
 import utils
+from gene_labels import axis_qvalues
 from lineage import fmt, write_config
 from lineage_fit import write_table
 
 STAGE = "evaluation"
 TABLE = "evaluation.tsv"
 TABLE_COLUMNS = ["code", "set", "dataset", "tool", "dim", "n_genes", "k", "silhouette",
-                 "stability_mean_ari", "stability_sd_ari", "ari_E_only_vs_full", "frac_changed",
-                 "ari_shape_vs_l2", "ari_shape_x_timing_vs_l2", "median_energy_E",
-                 "median_energy_P", "median_energy_D", "timestamp"]
+                 "stability_mean_ari", "stability_sd_ari", "timestamp"]
+EXPRESSION = "E"
+CHROMATIN_NAME_AXIS = "D"
 
 
 # ================================================================ descriptors (S7)
+def event_order(u_half: dict, modalities, order_tol: float = 0.02) -> str:
+    """Axes by increasing u_half, e.g. "D<E=P". Consecutive axes closer than order_tol are tied
+    (so ties chain); tied axes are written in the order of `modalities`."""
+    modalities = list(modalities)
+    timed = sorted((m for m in modalities if np.isfinite(u_half[m])), key=lambda m: u_half[m])
+    groups, previous = [], None
+    for m in timed:
+        if groups and u_half[m] - previous < order_tol:
+            groups[-1].append(m)
+        else:
+            groups.append([m])
+        previous = u_half[m]
+    return "<".join("=".join(sorted(g, key=modalities.index)) for g in groups)
+
+
 @dataclass
 class TimingDescriptors:
-    """Between-gene timing in u (TI-clock invariant). NaN for axes that are not used."""
+    """Between-gene timing in u (TI-clock invariant). NaN for axes that are not dynamic.
+
+    return_m[m] = (f(u*) - f(u_end)) / (f(u*) - f(u_start)), with u* the largest change."""
     u_peak: dict
     u_half: dict
     width: dict
     direction: dict
+    return_m: dict
     order: str
 
     @classmethod
-    def from_curve(cls, u, curve, modalities, dynamic=None) -> "TimingDescriptors":
+    def from_curve(cls, u, curve, modalities, dynamic=None,
+                   order_tol: float = 0.02) -> "TimingDescriptors":
         u = np.asarray(u, dtype=np.float64)
         curve = np.asarray(curve, dtype=np.float64)
         dynamic = (True,) * len(modalities) if dynamic is None else tuple(bool(d) for d in dynamic)
-        peak, half, width, direction = {}, {}, {}, {}
+        peak, half, width, direction, back = {}, {}, {}, {}, {}
         for j, m in enumerate(modalities):
             f = curve[:, j]
             if not dynamic[j] or not np.all(np.isfinite(f)):
-                peak[m] = half[m] = width[m] = direction[m] = np.nan
+                peak[m] = half[m] = width[m] = direction[m] = back[m] = np.nan
                 continue
             d = f - f[0]
             i_star = int(np.argmax(np.abs(d)))
             delta = d[i_star]
             if delta == 0:
-                peak[m] = half[m] = width[m] = direction[m] = np.nan
+                peak[m] = half[m] = width[m] = direction[m] = back[m] = np.nan
                 continue
             y = d[: i_star + 1] / delta                      # 0 at start, 1 at the extreme
             uu = u[: i_star + 1]
@@ -84,60 +97,36 @@ class TimingDescriptors:
             half[m] = utils.first_crossing(uu, y, 0.5)
             width[m] = utils.first_crossing(uu, y, 0.9) - utils.first_crossing(uu, y, 0.1)
             direction[m] = float(np.sign(delta))
-        timed = sorted((half[m], m) for m in modalities if np.isfinite(half[m]))
-        return cls(peak, half, width, direction, "<".join(m for _, m in timed))
+            back[m] = float((f[i_star] - f[-1]) / delta)
+        return cls(peak, half, width, direction, back, event_order(half, modalities, order_tol))
 
     def to_dict(self) -> dict:
         out = {}
-        for name in ("u_peak", "u_half", "width", "direction"):
-            for m, v in getattr(self, name).items():
+        for name, values in (("u_peak", self.u_peak), ("u_half", self.u_half), ("width", self.width),
+                             ("direction", self.direction), ("return", self.return_m)):
+            for m, v in values.items():
                 out[f"{name}_{m}"] = v
+        for m, v in self.u_half.items():
+            if m != EXPRESSION and EXPRESSION in self.u_half:
+                out[f"lag_{m}"] = v - self.u_half[EXPRESSION]
         out["order"] = self.order
         return out
 
 
-def timing_table(s: dict) -> pd.DataFrame:
+def dynamic_axes(genes, modalities, q: pd.DataFrame, alpha: float = 0.05) -> np.ndarray:
+    """(G, M) boolean: q_<axis> < alpha for the genes of a set (NaN q: not dynamic)."""
+    table = q.reindex(pd.Index(genes))
+    return np.column_stack([table[f"q_{m}"].to_numpy(dtype=float) < alpha for m in modalities])
+
+
+def timing_table(s: dict, dynamic, order_tol: float = 0.02) -> pd.DataFrame:
     mods = s["modalities"]
-    used = np.column_stack([s["obs"][f"used_{m}"].to_numpy(dtype=bool) for m in mods])
-    return pd.DataFrame([TimingDescriptors.from_curve(s["u"], s["F"][i], mods, used[i]).to_dict()
+    return pd.DataFrame([TimingDescriptors.from_curve(s["u"], s["F"][i], mods, dynamic[i],
+                                                      order_tol).to_dict()
                          for i in range(len(s["genes"]))], index=s["genes"])
 
 
 # ================================================================== checks (S8)
-class DecompositionCheck:
-    def run(self, labels_shape, labels_l2, u_half_E, lineage: str) -> tuple[pd.DataFrame, np.ndarray]:
-        u_half_E = pd.Series(np.asarray(u_half_E, dtype=np.float64))
-        tert = pd.qcut(u_half_E.rank(method="first"), 3, labels=["early", "mid", "late"]).astype(str)
-        tert[u_half_E.isna().to_numpy()] = "na"
-        combined = np.array([f"{a}_{b}" for a, b in zip(labels_shape, tert)])
-        row = dict(lineage=lineage,
-                   ari_combined_vs_l2=adjusted_rand_score(labels_l2, combined),
-                   ari_shape_vs_l2=adjusted_rand_score(labels_l2, labels_shape),
-                   ari_tertiles_vs_l2=adjusted_rand_score(labels_l2, tert),
-                   k_l2=len(np.unique(labels_l2)), k_shape=len(np.unique(labels_shape)),
-                   n_combined=len(np.unique(combined)))
-        return pd.DataFrame([row]), tert.to_numpy()
-
-
-class ChromatinValue:
-    def run(self, genes, labels_full, labels_E, lineage: str) -> tuple[pd.DataFrame, pd.DataFrame]:
-        """ARI(E-only, full) and the genes whose cluster changes after Hungarian matching."""
-        genes = pd.Index(genes)
-        a, b = np.asarray(labels_E), np.asarray(labels_full)
-        ca, cb = np.unique(a), np.unique(b)
-        C = np.array([[np.sum((a == i) & (b == j)) for j in cb] for i in ca])
-        ri, ci = linear_sum_assignment(-C)
-        mapping = {ca[i]: cb[j] for i, j in zip(ri, ci)}
-        mapped = np.array([mapping.get(x, -1) for x in a])
-        changed = mapped != b
-        genes_tab = pd.DataFrame(dict(lineage=lineage, gene=genes, cluster_full=b, cluster_E_only=a,
-                                      E_only_matched_to=mapped, changed=changed))
-        summary = pd.DataFrame([dict(lineage=lineage, ari_E_only_vs_full=adjusted_rand_score(b, a),
-                                     k_full=len(cb), k_E_only=len(ca), n_genes=len(genes),
-                                     n_changed=int(changed.sum()), frac_changed=float(changed.mean()))])
-        return summary, genes_tab[genes_tab.changed].drop(columns="changed")
-
-
 class Stability:
     def __init__(self, n_boot: int = 50, frac: float = 0.8, seed: int = 0):
         self.n_boot, self.frac, self.seed = n_boot, frac, seed
@@ -168,23 +157,112 @@ class Stability:
         return summary, per_cluster
 
 
-def cluster_summary(s: dict, labels, medoids, timing: pd.DataFrame, alpha: float = 0.05) -> pd.DataFrame:
-    obs, mods = s["obs"], s["modalities"]
+# ========================================================== cluster annotation
+def _finite(x) -> np.ndarray:
+    x = np.asarray(x, dtype=float)
+    return x[np.isfinite(x)]
+
+
+def _median(x) -> float:
+    x = _finite(x)
+    return float(np.median(x)) if x.size else np.nan
+
+
+def _majority(values) -> tuple:
+    values = [v for v in values if v != ""]
+    if not values:
+        return "", np.nan
+    names, counts = np.unique(values, return_counts=True)
+    i = int(np.argmax(counts))
+    return str(names[i]), float(counts[i] / len(values))
+
+
+def gene_classes(timing: pd.DataFrame, modalities, order_tol: float = 0.02,
+                 return_threshold: float = 0.5) -> pd.DataFrame:
+    """Direction, shape and timing class of every gene, from E and D. Sets without D have no
+    direction or timing class ("n/a") and take shape from E; classes are empty when a needed axis
+    is not dynamic."""
+    has_d = CHROMATIN_NAME_AXIS in modalities
+    axes = [EXPRESSION, CHROMATIN_NAME_AXIS] if has_d else [EXPRESSION]
+    returns = timing[[f"return_{m}" for m in axes]].to_numpy(dtype=float)
+    de = timing[f"direction_{EXPRESSION}"].to_numpy(dtype=float)
+    dd = timing[f"direction_{CHROMATIN_NAME_AXIS}"].to_numpy(dtype=float) if has_d else None
+    lag = timing[f"lag_{CHROMATIN_NAME_AXIS}"].to_numpy(dtype=float) if has_d else None
+    direction, shape, order = [], [], []
+    for i in range(len(timing)):
+        r = _finite(returns[i])
+        shape.append("" if not r.size else "transient" if r.max() >= return_threshold else "sustained")
+        if not has_d:
+            direction.append("n/a")
+            order.append("n/a")
+            continue
+        direction.append("" if not (np.isfinite(de[i]) and np.isfinite(dd[i]))
+                         else "concordant" if de[i] == dd[i] else "discordant")
+        order.append("" if not np.isfinite(lag[i]) else "chromatin-leading" if lag[i] <= -order_tol
+                     else "expression-leading" if lag[i] >= order_tol else "synchronous")
+    return pd.DataFrame(dict(direction_class=direction, shape_class=shape, timing_class=order),
+                        index=timing.index)
+
+
+def cluster_name(classes: pd.DataFrame, min_agreement: float = 0.7) -> dict:
+    """The name of a cluster and its parts; a feature below min_agreement is "mixed"."""
+    out, parts = {}, []
+    for column in ("direction_class", "shape_class", "timing_class"):
+        value, share = _majority(classes[column].tolist())
+        value = value if value and share >= min_agreement else "mixed"
+        key = column.replace("_class", "")
+        out[key], out[f"{key}_share"] = value, share
+        if value != "n/a":
+            parts.append(value)
+    out["name"] = ", ".join(parts)
+    return out
+
+
+def bootstrap_median(x, n_boot: int = 1000, seed: int = 0, level: float = 0.95) -> tuple:
+    x = _finite(x)
+    if not x.size:
+        return np.nan, np.nan
+    idx = np.random.default_rng(seed).integers(x.size, size=(int(n_boot), x.size))
+    medians = np.median(x[idx], axis=1)
+    tail = 100.0 * (1.0 - level) / 2.0
+    return float(np.percentile(medians, tail)), float(np.percentile(medians, 100.0 - tail))
+
+
+def cluster_summary(s: dict, labels, medoids, timing: pd.DataFrame, config=None,
+                    phase_shift=None) -> pd.DataFrame:
+    config = config or EvalConfig()
+    labels = np.asarray(labels)
+    mods = s["modalities"]
+    classes = gene_classes(timing, mods, config.order_tol, config.return_threshold)
     rows = []
     for c in sorted(np.unique(labels)):
         sel = labels == c
-        r = dict(cluster=int(c), size=int(sel.sum()), medoid=medoids[int(c)],
-                 median_strength=float(np.nanmedian(obs["strength"].to_numpy()[sel])))
+        sub = timing.loc[sel]
+        r = dict(cluster=int(c), size=int(sel.sum()), medoid=medoids[int(c)])
+        r.update(cluster_name(classes.loc[sel], config.min_agreement))
         for m in mods:
-            r[f"median_energy_{m}"] = float(np.nanmedian(obs[f"energy_{m}"].to_numpy()[sel]))
-            p = obs[f"p_{m}"].to_numpy(dtype=float)[sel] if f"p_{m}" in obs else np.full(sel.sum(), np.nan)
-            r[f"frac_p_below_{fmt(alpha)}_{m}"] = float(np.mean(p < alpha))
-            r[f"median_u_half_{m}"] = float(np.nanmedian(timing[f"u_half_{m}"].to_numpy()[sel])) \
-                if np.isfinite(timing[f"u_half_{m}"].to_numpy()[sel]).any() else np.nan
-        orders = timing["order"].to_numpy()[sel]
-        vals, counts = np.unique(orders, return_counts=True)
-        r["top_order"] = vals[np.argmax(counts)] if len(vals) else ""
-        r["top_order_frac"] = float(counts.max() / sel.sum()) if len(vals) else np.nan
+            direction = _finite(sub[f"direction_{m}"])
+            r[f"n_dynamic_{m}"] = int(direction.size)
+            r[f"direction_majority_{m}"] = ("" if not direction.size else
+                                            "up" if np.mean(direction > 0) >= 0.5 else "down")
+            r[f"direction_share_{m}"] = (float(max(np.mean(direction > 0), np.mean(direction < 0)))
+                                         if direction.size else np.nan)
+            for name in ("u_peak", "u_half", "width", "return"):
+                r[f"median_{name}_{m}"] = _median(sub[f"{name}_{m}"])
+        r["top_order"], r["top_order_frac"] = _majority(sub["order"].fillna("").astype(str).tolist())
+        for m in mods:
+            if m == EXPRESSION:
+                continue
+            lag = sub[f"lag_{m}"].to_numpy(dtype=float)
+            r[f"n_lag_{m}"] = int(np.isfinite(lag).sum())
+            r[f"median_lag_{m}"] = _median(lag)
+            r[f"lag_{m}_ci_low"], r[f"lag_{m}_ci_high"] = bootstrap_median(
+                lag, config.n_lag_boot, config.seed + int(c))
+        if phase_shift is not None:
+            shift = _finite(np.asarray(phase_shift, dtype=float)[sel])
+            r["median_phase_shift"] = float(np.median(shift)) if shift.size else np.nan
+            r["phase_shift_q25"] = float(np.percentile(shift, 25)) if shift.size else np.nan
+            r["phase_shift_q75"] = float(np.percentile(shift, 75)) if shift.size else np.nan
         rows.append(r)
     return pd.DataFrame(rows)
 
@@ -195,31 +273,44 @@ class EvalConfig:
     n_boot: int = 50
     frac: float = 0.8
     seed: int = 0
+    axis_alpha: float = 0.05          # dynamic axis: per-axis BH q below this
+    order_tol: float = 0.02           # u_half closer than this: tied / synchronous
+    min_agreement: float = 0.7        # share of genes for a feature to enter the cluster name
+    return_threshold: float = 0.5     # gene called transient at or above this return
+    n_lag_boot: int = 1000            # bootstrap samples of the median paired lag
 
     def __post_init__(self):
         if int(self.n_boot) < 1 or not 0 < float(self.frac) < 1:
             raise ValueError("need n_boot >= 1 and 0 < frac < 1")
+        if not 0 < float(self.axis_alpha) <= 1 or float(self.order_tol) < 0:
+            raise ValueError("need 0 < axis_alpha <= 1 and order_tol >= 0")
+        if not 0.5 <= float(self.min_agreement) <= 1 or not 0 < float(self.return_threshold) <= 1:
+            raise ValueError("need 0.5 <= min_agreement <= 1 and 0 < return_threshold <= 1")
+        if int(self.n_lag_boot) < 1:
+            raise ValueError("need n_lag_boot >= 1")
 
 
 def run_name(c: EvalConfig) -> str:
-    return f"boot{int(c.n_boot)}_frac{fmt(float(c.frac))}_seed{int(c.seed)}"
+    """e.g. boot50_frac0.8_axisq0.05_tol0.02_agree0.7_ret0.5_lagboot1000_seed0."""
+    return (f"boot{int(c.n_boot)}_frac{fmt(float(c.frac))}_axisq{fmt(float(c.axis_alpha))}"
+            f"_tol{fmt(float(c.order_tol))}_agree{fmt(float(c.min_agreement))}"
+            f"_ret{fmt(float(c.return_threshold))}_lagboot{int(c.n_lag_boot)}_seed{int(c.seed)}")
 
 
-def run(dataset: str, tool: str, output: str, given: dict, lineages=None, n_jobs: int = 1,
-        chromatin: bool = True, decomposition: bool = True, figures: bool = True,
+def run(dataset: str, tool: str, output: str, given: dict, lineages=None, figures: bool = True,
         mds: bool = False, **cfg) -> dict:
     import clustering as cl
-    from distances import L2Distance, load_distance, make_distance
-    from portraits import load_set, scale_to_unit
+    from distances import load_distance
+    from portraits import load_set
 
     config = EvalConfig(**cfg)
     chain = runs.resolve_chain(output, dataset, "cluster_run", given)
+    label_dir = runs.stage_dir(output, dataset, "gene_labels", chain[:3])
     por_dir = runs.stage_dir(output, dataset, "portraits", chain[:4])
     dist_dir = runs.stage_dir(output, dataset, "distances", chain[:5])
     clu_dir = runs.stage_dir(output, dataset, "clusters", chain)
-    pcfg, dcfg, ccfg = (runs.read_config(d) for d in (por_dir, dist_dir, clu_dir))
-    dist_settings = dict(dcfg["config"])
-    dname = dist_settings.pop("distance")
+    dcfg, ccfg = (runs.read_config(d) for d in (dist_dir, clu_dir))
+    dname = dcfg["config"]["distance"]
     euclidean = bool(dcfg["distance"]["is_euclidean"])
     clu_config = cl.config_from_settings(ccfg["config"])
     method = cl.make_method(clu_config, euclidean)
@@ -233,8 +324,7 @@ def run(dataset: str, tool: str, output: str, given: dict, lineages=None, n_jobs
     write_config(out_dir, stage=STAGE, run=name, dataset=dataset, tool=tool,
                  upstream=dict(zip(runs.CHAIN, chain)), config=asdict(config))
     timestamp = datetime.now().isoformat(timespec="seconds")
-    scale = pcfg["normalization"]["scale"]
-    rows = []
+    rows, axis_q = [], {}
     for f in files:
         sid = os.path.basename(f)[:-len(".h5ad")]
         code, dim = runs.split_set(sid)
@@ -243,60 +333,37 @@ def run(dataset: str, tool: str, output: str, given: dict, lineages=None, n_jobs
         c = cl.load_clusters(f)
         if not (s["genes"].equals(dgenes) and dgenes.equals(c["genes"])):
             raise ValueError(f"{sid}: genes differ between portraits, distances and clusters")
+        if code not in axis_q:
+            axis_q[code] = axis_qvalues(ad.read_h5ad(os.path.join(label_dir, f"{code}.h5ad")).obs)
         labels, mods, lin = c["labels"], s["modalities"], f"{code} {dim}"
         sil = float(c["scores"].loc[c["scores"][c["param_name"]] == c["param"], "silhouette"].iloc[0])
         row = dict(code=code, set=sid, dataset=dataset, tool=tool, dim=dim, n_genes=len(labels),
                    k=c["k"], silhouette=sil, timestamp=timestamp)
-        for m in mods:
-            row[f"median_energy_{m}"] = float(np.nanmedian(s["obs"][f"energy_{m}"]))
-
-        timing = timing_table(s)
-        genes_tab = s["obs"].join(timing)
+        dynamic = dynamic_axes(s["genes"], mods, axis_q[code], config.axis_alpha)
+        timing = timing_table(s, dynamic, config.order_tol)
+        q_columns = axis_q[code].reindex(s["genes"])[[f"q_{m}" for m in mods]]
+        classes = gene_classes(timing, mods, config.order_tol, config.return_threshold)
+        genes_tab = s["obs"].join(q_columns).join(timing).join(classes)
         genes_tab.insert(0, "cluster", labels)
-        clus_tab = cluster_summary(s, labels, c["medoids"], timing)
+        phase = c["obs"]["phase_shift"].to_numpy(dtype=float) if "phase_shift" in c["obs"] else None
+        if phase is not None:
+            genes_tab["phase_shift"] = phase
+        clus_tab = cluster_summary(s, labels, c["medoids"], timing, config, phase)
         stab, stab_cl = Stability(config.n_boot, config.frac, config.seed).run(
             D, labels, method, c["param"], lin)
         row.update(stability_mean_ari=float(stab.mean_ari.iloc[0]),
                    stability_sd_ari=float(stab.sd_ari.iloc[0]))
         clus_tab = clus_tab.merge(stab_cl[["cluster", "mean_jaccard"]], on="cluster", how="left")
-        quiet = cl.PortraitClustering(clu_config, euclidean, verbose=False)
-        dist = make_distance(dname, n_jobs=n_jobs, verbose=False, **dist_settings)
-
-        changed = pd.DataFrame()
-        if chromatin and len(mods) > 1:
-            XE, size = scale_to_unit(s["Z"][:, :, :1], scale)
-            keep = size > 0
-            if keep.sum() >= 3:
-                DE = dist.matrix(XE[keep], n_jobs=n_jobs)
-                labE = quiet.fit(DE, s["genes"][keep], param=c["param"]).labels
-                chrom, changed = ChromatinValue().run(s["genes"][keep], labels[keep], labE, lin)
-                row.update(ari_E_only_vs_full=float(chrom.ari_E_only_vs_full.iloc[0]),
-                           frac_changed=float(chrom.frac_changed.iloc[0]))
-                genes_tab["cluster_E_only"] = pd.Series(labE, index=s["genes"][keep])
-        if decomposition and dname != "l2":
-            D_l2 = L2Distance().matrix(s["X"])
-            l2_cfg = cl.ClusteringConfig(**{**asdict(clu_config), "method": "ward"
-                                            if clu_config.method in ("average", "complete") else
-                                            clu_config.method})
-            lab_l2 = cl.PortraitClustering(l2_cfg, True, verbose=False).fit(D_l2, s["genes"]).labels
-            dec, tert = DecompositionCheck().run(labels, lab_l2, timing["u_half_E"], lin)
-            row.update(ari_shape_vs_l2=float(dec.ari_shape_vs_l2.iloc[0]),
-                       ari_shape_x_timing_vs_l2=float(dec.ari_combined_vs_l2.iloc[0]))
-            genes_tab["cluster_l2"] = lab_l2
-            genes_tab["u_half_E_tertile"] = tert
 
         os.makedirs(out_dir, exist_ok=True)
         genes_tab.to_csv(os.path.join(out_dir, f"{sid}_genes.tsv"), sep="\t", index_label="gene")
         clus_tab.to_csv(os.path.join(out_dir, f"{sid}_clusters.tsv"), sep="\t", index=False)
-        if len(changed):
-            changed.to_csv(os.path.join(out_dir, f"{sid}_chromatin_changed.tsv"), sep="\t", index=False)
         if figures:
             _figures(os.path.join(out_dir, "figures", sid), s, D, c, timing, row, stab_cl, dname, mds,
                      config.seed)
         rows.append(row)
-        extra = (f", E-only ARI {row['ari_E_only_vs_full']:.2f}" if "ari_E_only_vs_full" in row else "")
-        print(f"{sid}: k {c['k']}, stability ARI {row['stability_mean_ari']:.2f}{extra}; median "
-              f"energy " + ", ".join(f"{m} {row[f'median_energy_{m}']:.2f}" for m in mods))
+        print(f"{sid}: k {c['k']}, stability ARI {row['stability_mean_ari']:.2f}; dynamic axes "
+              + ", ".join(f"{m} {int(dynamic[:, j].sum())}" for j, m in enumerate(mods)))
     write_table(os.path.join(out_dir, TABLE), pd.DataFrame(rows), dataset, tool, TABLE_COLUMNS,
                 codes=None if codes is None else list(codes))
     print(f"wrote {out_dir}")
@@ -324,9 +391,8 @@ def _figures(fdir, s, D, c, timing, row, stab_cl, dname, mds, seed):
     plotting.save(plotting.plot_timing(timing, labels, pal, modalities=tuple(s["modalities"]),
                                        title=f"{title}: timing in u", seed=seed),
                   os.path.join(fdir, "timing"))
-    aris = {k: row[k] for k in ("stability_mean_ari", "ari_E_only_vs_full", "ari_shape_vs_l2",
-                                "ari_shape_x_timing_vs_l2") if k in row}
-    plotting.save(plotting.plot_evaluation(aris, stab_cl, pal, title=f"{title}: evaluation"),
+    plotting.save(plotting.plot_evaluation(row["stability_mean_ari"], stab_cl, pal,
+                                           title=f"{title}: evaluation"),
                   os.path.join(fdir, "evaluation"))
     if mds:
         plotting.save(plotting.plot_gene_embedding(D, labels, pal, c["medoids"], s["genes"], seed=seed,
@@ -341,15 +407,24 @@ if __name__ == "__main__":
     p.add_argument("--n-boot", type=int, default=d.n_boot, help="gene subsamples for stability")
     p.add_argument("--frac", type=float, default=d.frac, help="fraction of genes per subsample")
     p.add_argument("--seed", type=int, default=d.seed)
-    p.add_argument("--no-chromatin", action="store_true", help="skip the E-only comparison")
-    p.add_argument("--no-decomposition", action="store_true", help="skip the l2 comparison")
+    p.add_argument("--axis-alpha", type=float, default=d.axis_alpha,
+                   help="an axis is dynamic when its per-axis BH q is below this")
+    p.add_argument("--order-tol", type=float, default=d.order_tol,
+                   help="axes with u_half closer than this are tied")
+    p.add_argument("--min-agreement", type=float, default=d.min_agreement,
+                   help="share of genes for a feature to enter the cluster name")
+    p.add_argument("--return-threshold", type=float, default=d.return_threshold,
+                   help="return at or above this calls a gene transient")
+    p.add_argument("--n-lag-boot", type=int, default=d.n_lag_boot,
+                   help="bootstrap samples of the median paired lag")
     p.add_argument("--no-figures", action="store_true")
     p.add_argument("--mds", action="store_true", help="also draw the MDS embedding (slow)")
-    p.add_argument("--n-jobs", type=int, default=1)
+    p.add_argument("--n-jobs", type=int, default=1, help="accepted, not used by this stage")
     a = p.parse_args()
     try:
-        run(a.dataset, a.tool, a.output, runs.given_runs(a), a.lineage, n_jobs=a.n_jobs,
-            chromatin=not a.no_chromatin, decomposition=not a.no_decomposition,
-            figures=not a.no_figures, mds=a.mds, n_boot=a.n_boot, frac=a.frac, seed=a.seed)
+        run(a.dataset, a.tool, a.output, runs.given_runs(a), a.lineage,
+            figures=not a.no_figures, mds=a.mds, n_boot=a.n_boot, frac=a.frac, seed=a.seed,
+            axis_alpha=a.axis_alpha, order_tol=a.order_tol, min_agreement=a.min_agreement,
+            return_threshold=a.return_threshold, n_lag_boot=a.n_lag_boot)
     except (FileNotFoundError, ValueError, KeyError) as e:
         sys.exit(f"error: {e}")

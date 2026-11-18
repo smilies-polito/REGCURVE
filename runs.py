@@ -25,6 +25,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import shutil
 
 from lineage import CONFIG, OUTPUT, TOOLS, choose_run, experiment_code, resolve_domain_run
 from gene_labels import resolve_fit_run
@@ -127,11 +128,14 @@ def set_files(folder: str, dataset: str, tool: str, codes=None, suffix: str = ".
 
 
 def clear_outputs(folder: str, dataset: str, tool: str, codes=None) -> None:
-    """Delete the files of (dataset, tool) -- of `codes` only if given -- in folder and its
-    direct subfolders: the previous run with the same settings."""
+    """Delete the files and per-set folders of (dataset, tool) -- of `codes` only if given -- in
+    folder and its direct subfolders: the previous run with the same settings."""
     for f in glob.glob(os.path.join(folder, f"{dataset}-{tool}-*")) + \
             glob.glob(os.path.join(folder, "*", f"{dataset}-{tool}-*")):
         name = os.path.basename(f)
         if codes is None or any(name.startswith(c + SET_SEP) or name.startswith(c + ".")
                                 for c in codes):
-            os.remove(f)
+            if os.path.isdir(f) and not os.path.islink(f):
+                shutil.rmtree(f)
+            else:
+                os.remove(f)

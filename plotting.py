@@ -7,7 +7,7 @@ cluster-enrichment). Every function returns a matplotlib Figure; `save` writes i
     plot_distance_heatmap  distance matrix ordered by the dendrogram (or by cluster), cluster bar
     plot_clusters_3d       one 3D panel per cluster: members thin, medoid bold and named
     plot_timing            u_half per cluster and modality; event orders per cluster
-    plot_evaluation        ARI summary; stability (mean Jaccard) per cluster
+    plot_evaluation        stability: subsample ARI; mean Jaccard per cluster
     plot_gene_embedding    2D metric MDS of the precomputed distance
     plot_enrichment_dots   top GO terms per cluster: size = study count, colour = -log10 q
 
@@ -245,27 +245,18 @@ def plot_timing(timing: pd.DataFrame, labels, pal: dict, modalities=AXIS_NAMES, 
 
 
 # ==================================================================== evaluation
-ARI_LABELS = {"stability_mean_ari": "stability (subsample ARI)",
-              "ari_E_only_vs_full": "E-only vs full",
-              "ari_shape_vs_l2": "shape vs l2",
-              "ari_shape_x_timing_vs_l2": "shape x timing vs l2"}
-
-
-def plot_evaluation(aris: dict, stab_cl: pd.DataFrame, pal: dict, title: str = ""):
-    """Left: the ARIs of the run. Right: mean Jaccard per cluster over the gene subsamples."""
+def plot_evaluation(stability_ari: float, stab_cl: pd.DataFrame, pal: dict, title: str = ""):
+    """Left: mean ARI over the gene subsamples. Right: mean Jaccard per cluster over them."""
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(9.0, 3.4),
                                  gridspec_kw=dict(width_ratios=[1, 1.3]))
-    names = [k for k in ARI_LABELS if k in aris] + [k for k in aris if k not in ARI_LABELS]
-    vals = np.array([float(aris[k]) for k in names], dtype=float)
-    y = np.arange(len(names))
-    a1.barh(y, np.nan_to_num(vals), color="0.45")
-    for yi, v in zip(y, vals):
-        a1.text(max(v, 0) + 0.02 if np.isfinite(v) else 0.02, yi,
-                f"{v:.2f}" if np.isfinite(v) else "n/a", va="center", fontsize=7)
-    a1.set_yticks(y)
-    a1.set_yticklabels([ARI_LABELS.get(k, k) for k in names], fontsize=7)
-    a1.invert_yaxis()
-    a1.set_xlim(min(0.0, np.nanmin(vals) if np.isfinite(vals).any() else 0.0) - 0.05, 1.1)
+    v = float(stability_ari)
+    known = np.isfinite(v)
+    a1.barh([0], [v if known else 0.0], color="0.45")
+    a1.text(max(v, 0) + 0.02 if known else 0.02, 0, f"{v:.2f}" if known else "n/a",
+            va="center", fontsize=7)
+    a1.set_yticks([0])
+    a1.set_yticklabels(["stability (subsample ARI)"], fontsize=7)
+    a1.set_xlim(min(0.0, v if known else 0.0) - 0.05, 1.1)
     a1.axvline(0, color="0.3", lw=0.6)
     a1.set_xlabel("adjusted Rand index", fontsize=8)
 

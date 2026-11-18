@@ -11,9 +11,18 @@ Two backgrounds per set (one lineage, one dimension):
                                              "what distinguishes this regulatory strategy?"
 
 Statistics, fixed in advance: one-sided over-representation (hypergeometric) on counts
-propagated up the GO hierarchy (goatools); NOT-qualified and ND annotations removed; terms
-with 10-500 annotated background genes; Benjamini-Hochberg within each study set and ontology
-over the terms passing the size filter. Population = background genes annotated in the ontology.
+propagated up the GO hierarchy (goatools); NOT-qualified and ND annotations removed.
+Population = background genes annotated in the ontology.
+    set level       terms with 10-500 annotated universe genes; Benjamini-Hochberg per ontology
+                    over those terms (column q)
+    cluster level   the terms of the set-level test that also have >= min_cluster_pop (5) annotated
+                    clustered genes. Column q: Benjamini-Hochberg per ontology, jointly over all
+                    (cluster, term) pairs of the partition, i.e. n_clusters x n_terms tests; a pair
+                    with no annotated gene in its cluster has p = 1 and still counts. Column
+                    q_cluster, for reference: Benjamini-Hochberg within the cluster over the same
+                    terms. terms_significant, top_term and top_q of the summary use q.
+                    Significant terms of a cluster whose overlapping genes have Jaccard above 0.5
+                    are grouped (term_group), each represented by its most significant term.
 
 GO resources are offline and versioned: go-basic.obo + the MGI GAF (decompressed; goatools
 cannot read .gz), in greta/resources/go/<YYYY-MM-DD>/. Release information and checksums are
@@ -62,6 +71,14 @@ class EnrichmentConfig:
     alpha: float = 0.05
     exclude_iea: bool = False
     top_terms_plot: int = 5
+    min_cluster_pop: int = 5      # cluster level: annotated clustered genes a term needs
+    term_group_jaccard: float = 0.5   # overlap above which significant terms are grouped
+
+    def __post_init__(self):
+        if int(self.min_cluster_pop) < 1:
+            raise ValueError("need min_cluster_pop >= 1")
+        if not 0 < float(self.term_group_jaccard) <= 1:
+            raise ValueError("need 0 < term_group_jaccard <= 1")
 
 
 def _sha256(path, block=2 ** 20) -> str:
@@ -195,8 +212,9 @@ class GOEnrichment:
         self.cfg = config or EnrichmentConfig()
         self.log = log
 
-    def run(self, study, background, label: str) -> tuple[pd.DataFrame, dict]:
-        """Returns the tested terms (study_count >= 1) and counts for the summary."""
+    def run(self, study, background, label: str, terms: dict | None = None) -> tuple[pd.DataFrame, dict]:
+        """Returns the tested terms (study_count >= 1) and counts for the summary. The terms tested
+        are those of `terms` ({ontology: GO ids}) if given, else those passing the size filter."""
         from goatools.goea.go_enrichment_ns import GOEnrichmentStudyNS
         study, background = list(dict.fromkeys(study)), list(dict.fromkeys(background))
         missing = set(study) - set(background)
@@ -224,8 +242,10 @@ class GOEnrichment:
             for r in recs:
                 k, n = r.ratio_in_study
                 K, N = r.ratio_in_pop
-                if not (self.cfg.min_term_size <= K <= self.cfg.max_term_size):
-                    continue                               # size filter BEFORE correction
+                listed = self.cfg.min_term_size <= K <= self.cfg.max_term_size if terms is None \
+                    else r.GO in terms.get(ont, ())
+                if not listed:
+                    continue                               # term filter BEFORE correction
                 p = float(hypergeom.sf(k - 1, N, K, n)) if k > 0 else 1.0     # one-sided
                 rows.append(dict(study=label, ontology=ont, go_id=r.GO, name=r.name, depth=r.depth,
                                  study_count=k, study_size=n, pop_count=K, pop_size=N,
@@ -247,6 +267,47 @@ class GOEnrichment:
         return table.reset_index(drop=True), counts
 
 
+def joint_correction(clus: pd.DataFrame, terms: dict, n_clusters: int) -> pd.DataFrame:
+    """Cluster table with q = BH per ontology over all n_clusters x n_terms (cluster, term) pairs
+    and q_cluster = the within-cluster q it had. Pairs absent from the table have no annotated
+    gene in the cluster: they enter the correction with p = 1. Sorted by cluster, then q."""
+    clus = clus.rename(columns={"q": "q_cluster"}).reset_index(drop=True)
+    p = clus["p"].to_numpy(dtype=float)
+    q = np.full(len(clus), np.nan)
+    for ont, idx in clus.groupby("ontology").indices.items():
+        family = np.ones(n_clusters * len(terms[ont]))
+        family[:len(idx)] = p[idx]
+        q[idx] = utils.bh(family)[:len(idx)]
+    clus.insert(clus.columns.get_loc("q_cluster"), "q", q)
+    rank = {c: i for i, c in enumerate(clus["cluster"].unique())}
+    return (clus.assign(_rank=clus["cluster"].map(rank))
+            .sort_values(["_rank", "ontology", "q", "p"]).drop(columns="_rank")
+            .reset_index(drop=True))
+
+
+def group_redundant_terms(clus: pd.DataFrame, alpha: float = 0.05,
+                          jaccard: float = 0.5) -> pd.DataFrame:
+    """Add term_group and group_representative. Within a cluster and ontology, each significant
+    term joins the first group whose representative shares overlapping genes with Jaccard above
+    `jaccard`; otherwise it starts a group. Terms are visited by increasing q, then p."""
+    clus = clus.copy()
+    clus["term_group"] = np.nan
+    clus["group_representative"] = False
+    sig = clus[pd.to_numeric(clus["q"], errors="coerce") < alpha]
+    for _, g in sig.groupby(["cluster", "ontology"], sort=False):
+        groups = []
+        for i, r in g.sort_values(["q", "p"]).iterrows():
+            genes = {x for x in str(r["genes"]).split(",") if x}
+            match = next((j for j, h in enumerate(groups)
+                          if len(genes & h) / max(len(genes | h), 1) > jaccard), None)
+            if match is None:
+                groups.append(genes)
+                match = len(groups) - 1
+                clus.at[i, "group_representative"] = True
+            clus.at[i, "term_group"] = match + 1
+    return clus
+
+
 # ================================================================ run folder
 def read_gmt(path) -> dict:
     sets = {}
@@ -263,13 +324,15 @@ def read_gmt(path) -> dict:
 # ================================================================ run folder
 SUMMARY_COLUMNS = ["code", "set", "dataset", "tool", "analysis", "study", "medoid", "study_size",
                    "study_mapped", "background_size", "background_mapped", "terms_tested",
-                   "terms_significant", "top_term", "top_q"]
+                   "terms_significant", "n_term_groups", "top_term", "top_q"]
 
 
 def run_name(c: EnrichmentConfig) -> str:
-    """e.g. BP_terms10-500_alpha0.05_ieakept."""
+    """e.g. BP_terms10-500_minpop5_alpha0.05_ieakept_groupj0.5."""
     return (f"{'-'.join(c.ontologies)}_terms{c.min_term_size}-{c.max_term_size}"
-            f"_alpha{fmt(float(c.alpha))}_iea{'excluded' if c.exclude_iea else 'kept'}")
+            f"_minpop{int(c.min_cluster_pop)}"
+            f"_alpha{fmt(float(c.alpha))}_iea{'excluded' if c.exclude_iea else 'kept'}"
+            f"_groupj{fmt(float(c.term_group_jaccard))}")
 
 
 class SetEnrichment:
@@ -303,14 +366,30 @@ class SetEnrichment:
             set_tab, c = enr.run(clustered, universe, label="clustered_vs_universe")
             set_tab.to_csv(os.path.join(self.out, f"{sid}_set.tsv"), sep="\t", index=False)
             summary.append(dict(base, analysis="set", study="clustered_vs_universe", **c))
-            tabs = []
+            # study_count of the set-level test = annotated clustered genes of the term
+            pool = set_tab[set_tab["study_count"] >= self.cfg.min_cluster_pop]
+            terms = {ont: set(g["go_id"]) for ont, g in pool.groupby("ontology")}
+            tabs, cluster_rows = [], []
             for set_name, s in sets.items():
-                t, c = enr.run(s["genes"], clustered, label=set_name)
-                t.insert(0, "cluster", set_name.rsplit("_cluster", 1)[-1])
+                cluster = set_name.rsplit("_cluster", 1)[-1]
+                t, c = enr.run(s["genes"], clustered, label=set_name, terms=terms)
+                t.insert(0, "cluster", cluster)
                 tabs.append(t)
-                summary.append(dict(base, analysis="cluster", study=set_name,
-                                    medoid=s["description"].replace("medoid=", ""), **c))
-            clus = pd.concat(tabs, ignore_index=True) if tabs else pd.DataFrame()
+                cluster_rows.append(dict(base, analysis="cluster", study=set_name,
+                                         medoid=s["description"].replace("medoid=", ""),
+                                         **c, _cluster=cluster))
+            clus = pd.concat(tabs, ignore_index=True) if tabs \
+                else pd.DataFrame(columns=["cluster"] + GOEnrichment.COLUMNS)
+            clus = group_redundant_terms(joint_correction(clus, terms, len(sets)), self.cfg.alpha,
+                                         self.cfg.term_group_jaccard)
+            for r in cluster_rows:
+                sub = clus[clus["cluster"] == r.pop("_cluster")]
+                sig = sub[sub["q"] < self.cfg.alpha]         # sorted by ontology, q, p
+                r.update(terms_significant=len(sig),
+                         n_term_groups=int(sig["group_representative"].sum()),
+                         top_term=sig.iloc[0]["name"] if len(sig) else "",
+                         top_q=float(sig.iloc[0]["q"]) if len(sig) else np.nan)
+            summary += cluster_rows
             clus.to_csv(os.path.join(self.out, f"{sid}_clusters.tsv"), sep="\t", index=False)
             if len(clus) and (clus.q < self.cfg.alpha).any():
                 plotting.save(plotting.plot_enrichment_dots(
@@ -342,7 +421,17 @@ def run(dataset: str, tool: str, output: str, given: dict, lineages=None, go_dir
     write_config(out_dir, stage="enrichment", run=name, dataset=dataset, tool=tool,
                  upstream=dict(zip(runs.CHAIN, chain)), config=asdict(config), go=res.info(),
                  backgrounds=dict(set="clustered genes vs genes with a tested axis (universe)",
-                                  cluster="each cluster vs all clustered genes of the set"))
+                                  cluster="each cluster vs all clustered genes of the set"),
+                 correction=dict(
+                     set=f"Benjamini-Hochberg per ontology over terms with {config.min_term_size}-"
+                         f"{config.max_term_size} annotated universe genes",
+                     cluster=f"the set-level terms with >= {config.min_cluster_pop} annotated clustered "
+                             "genes; q: Benjamini-Hochberg per ontology jointly over all (cluster, "
+                             "term) pairs of the partition, pairs with no annotated cluster gene "
+                             "counted with p = 1; q_cluster: Benjamini-Hochberg within the cluster "
+                             "over the same terms, for reference"),
+                 term_groups=f"significant terms of a cluster with overlapping-gene Jaccard above "
+                             f"{config.term_group_jaccard}, represented by the most significant")
     summary = SetEnrichment(gene_dir, out_dir, res, config).run(dataset, tool, codes)
     write_table(os.path.join(out_dir, "summary.tsv"), summary, dataset, tool, SUMMARY_COLUMNS,
                 codes=None if codes is None else list(codes))
@@ -360,11 +449,16 @@ def main(argv=None):
     p.add_argument("--alpha", type=float, default=0.05)
     p.add_argument("--min-term-size", type=int, default=10)
     p.add_argument("--max-term-size", type=int, default=500)
+    p.add_argument("--min-cluster-pop", type=int, default=5,
+                   help="cluster level: annotated clustered genes a term needs to be tested")
+    p.add_argument("--term-group-jaccard", type=float, default=0.5,
+                   help="overlap above which significant terms of a cluster are grouped")
     a = p.parse_args(argv)
     try:
         run(a.dataset, a.tool, a.output, runs.given_runs(a), a.lineage, go_dir=a.go_dir,
             download=a.download, ontologies=tuple(a.ontologies), exclude_iea=a.exclude_iea,
-            alpha=a.alpha, min_term_size=a.min_term_size, max_term_size=a.max_term_size)
+            alpha=a.alpha, min_term_size=a.min_term_size, max_term_size=a.max_term_size,
+            min_cluster_pop=a.min_cluster_pop, term_group_jaccard=a.term_group_jaccard)
     except (FileNotFoundError, ValueError, KeyError) as e:
         sys.exit(f"error: {e}")
 

@@ -226,6 +226,20 @@ def label_genes(p: np.ndarray, tested: np.ndarray, applicable: np.ndarray, alpha
                 category=category, n_dynamic=n_dynamic, pattern=pattern, has=has)
 
 
+def axis_qvalues(table: pd.DataFrame, modalities=MODALITIES) -> pd.DataFrame:
+    """q_<axis>: BH per modality over all genes of a label table with that axis tested, before
+    gene selection. Axes that were not tested get NaN."""
+    out = pd.DataFrame(index=table.index.astype(str))
+    for m in modalities:
+        p = table[f"p_{m}"].to_numpy(dtype=np.float64)
+        state = table[f"state_{m}"].astype(str).to_numpy()
+        tested = np.isin(state, ("tested", "flat", "dynamic")) & np.isfinite(p)
+        q = np.full(len(table), np.nan)
+        q[tested] = utils.bh(p[tested])
+        out[f"q_{m}"] = q
+    return out
+
+
 def fitted_amplitude(fit: ad.AnnData) -> np.ndarray:
     """(G, 3) max - min of the fitted curves on AMPLITUDE_GRID points of u (descriptive)."""
     meta = fit.uns["lineage_fit"]
