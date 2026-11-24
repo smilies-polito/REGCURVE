@@ -36,7 +36,6 @@ formulaic==1.2.2
 future==1.0.0
 gitdb==4.0.12
 GitPython==3.1.60
-goatools==1.6.9
 google-crc32c==1.8.0
 greenlet==3.5.5
 h5py==3.16.0

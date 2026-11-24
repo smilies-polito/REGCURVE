@@ -1,0 +1,11 @@
+# generated: results, logs, local figures, environments, caches, containers
+/output/*/*
+!/output/*/.gitignore
+/logs/
+/figures/
+/resources/
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+*.sif

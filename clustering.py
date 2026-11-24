@@ -18,7 +18,6 @@ member to its medoid: phase_shift > 0 means the gene runs the medoid's shape lat
 Outputs: <output>/<dataset>/clusters/<...>/<distance run>/<cluster run>/
     <set>.h5ad          obs = cluster, is_medoid (+ phase_shift); uns = method, parameter,
                         scores, medoids, linkage
-    gene_sets/<set>.gmt, gene_sets/<set>_universe.txt   for enrichment.py
     clusters.tsv, config.json
 
     python clustering.py --dataset share_seq --tool palantir --method ward
@@ -41,12 +40,12 @@ from sklearn.metrics import silhouette_score
 
 import runs
 from lineage import fmt, write_config
-from lineage_fit import MODALITIES, write_table
+from lineage_fit import write_table
 
 STAGE = "clusters"
 TABLE = "clusters.tsv"
 TABLE_COLUMNS = ["code", "set", "dataset", "tool", "dim", "status", "reasons", "n_genes", "method",
-                 "param", "k", "silhouette", "sizes", "medoids", "n_universe", "timestamp"]
+                 "param", "k", "silhouette", "sizes", "medoids", "timestamp"]
 
 
 # ================================================================ techniques
@@ -330,31 +329,6 @@ def _relabel_by_size(labels) -> np.ndarray:
     return np.array([mapping[l] for l in labels])
 
 
-# ================================================================ gene sets
-def universe(label_path: str, dim: str) -> list:
-    """Genes of the lineage with at least one tested axis, in this set's dimension: the
-    background against which the clustered genes were selected."""
-    obs = ad.read_h5ad(label_path).obs
-    state = np.column_stack([obs[f"state_{m}"].astype(str).to_numpy() for m in MODALITIES])
-    tested = np.isin(state, ("tested", "flat", "dynamic")).any(axis=1)
-    link = obs["has_enhancer_link"].to_numpy(dtype=bool)
-    in_dim = link if dim == "3d" else ~link if dim == "2d" else np.ones_like(link)
-    return obs.index[tested & in_dim].astype(str).tolist()
-
-
-def write_gene_sets(folder: str, sid: str, res: ClusteringResult, background: list) -> None:
-    os.makedirs(folder, exist_ok=True)
-    missing = set(res.genes) - set(background)
-    if missing:
-        raise ValueError(f"{sid}: {len(missing)} clustered genes are not in the universe")
-    with open(os.path.join(folder, f"{sid}.gmt"), "w") as f:
-        for c in res.clusters:
-            f.write("\t".join([f"{sid}_cluster{c}", f"medoid={res.medoids[c]}"]
-                              + res.members(c)) + "\n")
-    with open(os.path.join(folder, f"{sid}_universe.txt"), "w") as f:
-        f.write("\n".join(background) + "\n")
-
-
 # ====================================================================== run
 def run(dataset: str, tool: str, output: str, given: dict, lineages=None, phases: bool = False,
         n_jobs: int = 1, **cfg) -> dict:
@@ -369,7 +343,6 @@ def run(dataset: str, tool: str, output: str, given: dict, lineages=None, phases
     euclidean = bool(dcfg["distance"]["is_euclidean"])
     make_method(config, euclidean)                    # fail early: ward on a non-Euclidean distance
     por_dir = runs.stage_dir(output, dataset, "portraits", chain[:4])
-    label_dir = runs.stage_dir(output, dataset, "gene_labels", chain[:3])
     name = run_name(config)
     out_dir = runs.stage_dir(output, dataset, STAGE, chain + [name])
     codes = runs.wanted_codes(dataset, tool, lineages)
@@ -405,13 +378,11 @@ def run(dataset: str, tool: str, output: str, given: dict, lineages=None, phases
         a = res.anndata()
         a.uns.update(code=code, set=sid, dim=dim, runs=dict(zip(runs.CHAIN, chain + [name])))
         a.write_h5ad(os.path.join(out_dir, f"{sid}.h5ad"), compression="gzip")
-        bg = universe(os.path.join(label_dir, f"{code}.h5ad"), dim)
-        write_gene_sets(os.path.join(out_dir, "gene_sets"), sid, res, bg)
         sil = res.scores.loc[res.scores[res.param_name] == res.param, "silhouette"].iloc[0]
         sizes = np.bincount(res.labels)[1:].tolist()
         row.update(status="clustered", reasons="; ".join(res.notes), param=res.param, k=res.k,
                    silhouette=round(float(sil), 4), sizes=",".join(map(str, sizes)),
-                   medoids=",".join(res.medoids[c] for c in res.clusters), n_universe=len(bg))
+                   medoids=",".join(res.medoids[c] for c in res.clusters))
         rows.append(row)
         par = "" if res.param_name == "k" else f"{res.param_name} {res.param}, "
         print(f"{sid}: {config.method}, {par}k {res.k}, silhouette {sil:.3f}, sizes {sizes}")

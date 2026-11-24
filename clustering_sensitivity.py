@@ -1,7 +1,8 @@
 """
 Sensitivity of a primary cluster run to the clustering technique, on the same distance matrices.
 
-Complete linkage, k-medoids and (for l2) average linkage are run at the k of the primary partition.
+Complete linkage, k-medoids and (for l2) average and Ward linkage are run at the k of the primary
+partition, leaving out the primary technique itself.
 Leiden keeps its own resolution sweep and silhouette rule, so its number of clusters can differ.
 Each partition is compared with the primary one through the ARI and never replaces it.
 
@@ -36,7 +37,7 @@ TABLE_COLUMNS = ["code", "set", "dataset", "tool", "dim", "distance", "primary_m
 
 
 def fixed_k_methods(distance: str, primary_method: str) -> list:
-    methods = ["complete", "kmedoids"] + (["average"] if distance == "l2" else [])
+    methods = ["complete", "kmedoids"] + (["average", "ward"] if distance == "l2" else [])
     return [m for m in methods if m != primary_method]
 
 

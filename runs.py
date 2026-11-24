@@ -1,6 +1,6 @@
 """
 Run folders of the stages after gene_labels: shared by portraits, distances, clustering,
-evaluation and enrichment.
+evaluation.
 
 Every stage writes into a folder named after its own settings, nested under the run it read
 (the convention of lineage.py, lineage_fit*.py and gene_labels.py):
@@ -12,7 +12,6 @@ Every stage writes into a folder named after its own settings, nested under the 
     <output>/<dataset>/distances/<...>/<portrait>/<distance>/
     <output>/<dataset>/clusters/<...>/<distance>/<cluster>/
     <output>/<dataset>/evaluation/<...>/<cluster>/<evaluation>/
-    <output>/<dataset>/enrichment/<...>/<cluster>/<enrichment>/
 
 Each script takes the upstream run names as options (--domain-run, --fit-run, --label-run,
 --portrait-run, --distance-run, --cluster-run); a missing one defaults to the only run there is.

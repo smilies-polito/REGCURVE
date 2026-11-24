@@ -1,17 +1,16 @@
 """
-Figures of evaluation.py and enrichment.py (design D13 of within-lineage-clustering, task 4.1 of
-cluster-enrichment). Every function returns a matplotlib Figure; `save` writes it as PNG and PDF.
+Figures of evaluation.py (design D13 of within-lineage-clustering). Every function returns a matplotlib Figure; `save` writes it as PNG and PDF.
 
     cluster_palette        one colour per cluster, shared by all figures of a set
     plot_k_selection       silhouette against the swept parameter, chosen value marked
     plot_distance_heatmap  distance matrix ordered by the dendrogram (or by cluster), cluster bar
     plot_clusters_3d       one 3D panel per cluster: members thin, medoid bold and named
+    plot_medoid_views      per cluster: medoid in 3D and in the D-E, P-D, P-E planes
     plot_timing            u_half per cluster and modality; event orders per cluster
     plot_evaluation        stability: subsample ARI; mean Jaccard per cluster
     plot_gene_embedding    2D metric MDS of the precomputed distance
-    plot_enrichment_dots   top GO terms per cluster: size = study count, colour = -log10 q
 
-Callers choose the backend (evaluation.py and enrichment.py use Agg).
+Callers choose the backend (evaluation.py uses Agg).
 """
 from __future__ import annotations
 
@@ -181,6 +180,80 @@ def plot_clusters_3d(X, genes, labels, medoids: dict, u, pal: dict, title: str =
     return fig
 
 
+# ================================================================ medoid views
+VIEWS_2D = (("E", "D"), ("D", "P"), ("E", "P"))      # (x, y): D vs E, P vs D, P vs E
+MAX_MEMBERS_VIEWS = 30
+
+
+def plot_medoid_views(X, genes, labels, medoids: dict, pal: dict, modalities=AXIS_NAMES,
+                      title: str = "", seed: int = 0):
+    """One row per cluster: the medoid's portrait in 3D (E, P, D) and in the three planes D vs E,
+    P vs D and P vs E; members thin in the cluster colour, medoid bold, o start, > end.
+    X (G, P, M) normalized portraits; with two modalities only the P vs E plane is drawn."""
+    X = np.asarray(X, dtype=np.float64)
+    genes = pd.Index(genes).astype(str)
+    labels = np.asarray(labels)
+    mods = list(modalities)
+    rng = np.random.default_rng(seed)
+    clusters = _clusters(labels)
+    views = [v for v in VIEWS_2D if v[0] in mods and v[1] in mods]
+    three_d = len(mods) == 3
+    ncols = len(views) + int(three_d)
+    fig = plt.figure(figsize=(2.9 * ncols, 2.7 * len(clusters) + 0.5))
+    finite = X[np.isfinite(X).all(axis=(1, 2))]
+    pad = lambda lo, hi: (lo - 0.05 * (hi - lo), hi + 0.05 * (hi - lo))
+    lims = {m: pad(finite[:, :, j].min(), finite[:, :, j].max()) if len(finite) else (-1, 1)
+            for j, m in enumerate(mods)}
+
+    for r, c in enumerate(clusters):
+        idx = np.flatnonzero(labels == c)
+        shown = idx if idx.size <= MAX_MEMBERS_VIEWS else np.sort(rng.choice(idx, MAX_MEMBERS_VIEWS,
+                                                                            replace=False))
+        med = medoids.get(int(c)) if medoids else None
+        m = genes.get_loc(med) if med is not None and med in genes else None
+        col = 0
+        if three_d:
+            ax = fig.add_subplot(len(clusters), ncols, r * ncols + 1, projection="3d")
+            j = [mods.index(a) for a in ("E", "P", "D")]
+            for g in shown:
+                ax.plot(*(X[g, :, k] for k in j), color=pal[c], lw=0.5, alpha=0.3)
+            if m is not None:
+                ax.plot(*(X[m, :, k] for k in j), color="black", lw=2.0)
+                ax.scatter(*(X[m, 0, k] for k in j), color="black", marker="o", s=16)
+                ax.scatter(*(X[m, -1, k] for k in j), color="black", marker=">", s=22)
+            ax.set_xlim(*lims["E"]); ax.set_ylim(*lims["P"]); ax.set_zlim(*lims["D"])
+            for setter, name in ((ax.set_xlabel, "E"), (ax.set_ylabel, "P"), (ax.set_zlabel, "D")):
+                setter(name, fontsize=7, labelpad=-10)
+            ax.tick_params(labelsize=0, length=0)
+            ax.set_title(f"cluster {c} (n={idx.size})" + (f"\nmedoid {med}" if med else ""),
+                         fontsize=8, color=pal[c])
+            col = 1
+        for v, (xa, ya) in enumerate(views):
+            ax = fig.add_subplot(len(clusters), ncols, r * ncols + col + v + 1)
+            jx, jy = mods.index(xa), mods.index(ya)
+            for g in shown:
+                ax.plot(X[g, :, jx], X[g, :, jy], color=pal[c], lw=0.5, alpha=0.3)
+            if m is not None:
+                ax.plot(X[m, :, jx], X[m, :, jy], color="black", lw=1.8)
+                ax.scatter(X[m, 0, jx], X[m, 0, jy], color="black", marker="o", s=16, zorder=3)
+                ax.scatter(X[m, -1, jx], X[m, -1, jy], color="black", marker=">", s=22, zorder=3)
+            ax.axhline(0, color="0.85", lw=0.5, zorder=0)
+            ax.axvline(0, color="0.85", lw=0.5, zorder=0)
+            ax.set_xlim(*lims[xa]); ax.set_ylim(*lims[ya])
+            ax.set_xlabel(xa, fontsize=7, labelpad=1)
+            ax.set_ylabel(ya, fontsize=7, labelpad=1)
+            ax.tick_params(labelsize=6)
+            if r == 0:
+                ax.set_title(f"{ya} vs {xa}", fontsize=8)
+            if not three_d and v == 0:
+                ax.set_title(f"cluster {c} (n={idx.size})" + (f", medoid {med}" if med else ""),
+                             fontsize=8, color=pal[c])
+    fig.suptitle(title + f"  (medoid bold, up to {MAX_MEMBERS_VIEWS} members thin; o start, > end)",
+                 fontsize=9)
+    fig.tight_layout()
+    return fig
+
+
 # ======================================================================== timing
 def plot_timing(timing: pd.DataFrame, labels, pal: dict, modalities=AXIS_NAMES, title: str = "",
                 seed: int = 0, top_orders: int = 6):
@@ -317,71 +390,5 @@ def plot_gene_embedding(D, labels, pal: dict, medoids: dict, genes, seed: int = 
     ax.set_ylabel("MDS 2")
     ax.set_title(title, fontsize=9)
     ax.legend(fontsize=6, frameon=False, markerscale=2, loc="center left", bbox_to_anchor=(1, 0.5))
-    fig.tight_layout()
-    return fig
-
-
-# ===================================================================== enrichment
-def plot_enrichment_dots(clus: pd.DataFrame, alpha: float = 0.05, top: int = 5, title: str = ""):
-    """Top `top` terms (q < alpha) of each cluster. x = cluster, size = study count,
-    colour = -log10 q; terms not significant in a cluster are drawn as open grey circles."""
-    t = clus.copy()
-    t["cluster"] = t["cluster"].astype(str)
-    sig = t[t["q"] < alpha]
-    keep = []
-    for _, g in sig.sort_values("q").groupby("cluster", sort=False):
-        keep += g["go_id"].head(top).tolist()
-    keep = list(dict.fromkeys(keep))
-    t = t[t["go_id"].isin(keep)]
-
-    def num(c):
-        try:
-            return (0, float(c))
-        except ValueError:
-            return (1, c)
-    clusters = sorted(clus["cluster"].astype(str).unique(), key=num)
-    first =sig[sig["go_id"].isin(keep)].sort_values("q").drop_duplicates("go_id") \
-        .assign(_c=lambda d: d["cluster"].map({c: i for i, c in enumerate(clusters)}))
-    terms = first.sort_values(["_c", "q"])["go_id"].tolist()           # grouped by cluster
-    multi = t["ontology"].nunique() > 1 if "ontology" in t else False
-    names = {}
-    for _, r in t.drop_duplicates("go_id").iterrows():
-        n = str(r["name"])
-        n = n if len(n) <= 55 else n[:52] + "..."
-        names[r["go_id"]] = f"{r['ontology']}: {n}" if multi else n
-
-    fig, ax = plt.subplots(figsize=(1.6 + 0.55 * len(clusters), 1.2 + 0.28 * max(len(terms), 1)))
-    if not terms:
-        ax.text(0.5, 0.5, f"no term with q < {alpha:g}", ha="center", va="center")
-        ax.set_axis_off()
-        ax.set_title(title, fontsize=9)
-        return fig
-    xi = {c: i for i, c in enumerate(clusters)}
-    yi = {g: i for i, g in enumerate(terms)}
-    smax = max(float(t["study_count"].max()), 1.0)
-    size = lambda n: 15 + 185 * np.asarray(n, dtype=float) / smax
-    on = t[t["q"] < alpha]
-    off = t[t["q"] >= alpha]
-    ax.scatter(off["cluster"].map(xi), off["go_id"].map(yi), s=size(off["study_count"]),
-               facecolor="none", edgecolor="0.7", lw=0.6)
-    with np.errstate(divide="ignore"):
-        cval = -np.log10(on["q"].clip(lower=1e-300).to_numpy(dtype=float))
-    sc = ax.scatter(on["cluster"].map(xi), on["go_id"].map(yi), s=size(on["study_count"]),
-                    c=cval, cmap="viridis", vmin=-np.log10(alpha), edgecolor="black", lw=0.3)
-    fig.colorbar(sc, ax=ax, label="-log10 q", shrink=0.6, pad=0.02)
-    for n in sorted({int(smax), max(int(smax / 2), 1), max(int(smax / 8), 1)}):
-        ax.scatter([], [], s=size(n), facecolor="0.5", edgecolor="none", label=str(n))
-    ax.legend(title="genes", fontsize=6, title_fontsize=7, frameon=False, loc="upper left",
-              bbox_to_anchor=(1.25, 1.0), labelspacing=1.2)
-    ax.set_xticks(range(len(clusters)))
-    ax.set_xticklabels(clusters, fontsize=7)
-    ax.set_yticks(range(len(terms)))
-    ax.set_yticklabels([names[g] for g in terms], fontsize=7)
-    ax.set_xlim(-0.6, len(clusters) - 0.4)
-    ax.set_ylim(len(terms) - 0.5, -0.5)
-    ax.set_xlabel("cluster", fontsize=8)
-    ax.grid(color="0.92", lw=0.5)
-    ax.set_axisbelow(True)
-    ax.set_title(title, fontsize=9)
     fig.tight_layout()
     return fig

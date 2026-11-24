@@ -13,7 +13,7 @@ From: ubuntu:26.04
 # Run   (from greta/):  singularity run --bind .:/greta greta.sif --distance elastic --clustering kmedoids --n-jobs 8
 #
 # The image holds the environment only; the greta/ folder (code, mouse_hair/ data,
-# resources/go/, output/) is bound at /greta when running.
+# output/) is bound at /greta when running.
 #
 # Reproducibility:
 #   * base image pinned (by digest, see above; linux/amd64); Ubuntu packages from
@@ -48,14 +48,13 @@ From: ubuntu:26.04
     slepc.version                        v3.25.1
 
 %help
-    GRETA within-lineage clustering and GO enrichment (environment only).
+    GRETA within-lineage clustering (environment only).
 
-    Bind the greta/ folder at /greta (from greta/: --bind .:/greta). Code, data, GO files and
+    Bind the greta/ folder at /greta (from greta/: --bind .:/greta). Code, data and
     outputs are read from and written to that folder.
 
     Apps:
         singularity run --bind .:/greta greta.sif [run_experiment.py options]      full experiment (S0-S9)
-        singularity run --app enrichment --bind .:/greta greta.sif <run folder>    GO enrichment of a run
         singularity run --app s0 --bind .:/greta greta.sif [--rebuild]             input MuData only
         singularity run --app checks --bind .:/greta greta.sif [check names]       synthetic checks
         singularity run --app versions greta.sif                                    installed packages
@@ -176,7 +175,7 @@ From: ubuntu:26.04
 from petsc4py import PETSc; from slepc4py import SLEPc; \
 print('PETSc', PETSc.Sys.getVersion(), 'SLEPc', SLEPc.Sys.getVersion())"
     ${PY} -c "import numpy, scipy, pandas, anndata, mudata, sklearn, matplotlib, plotly, joblib, pygam, \
-numba, fdasrsf, kmedoids, leidenalg, igraph, tslearn, goatools, scanpy, pyranges, circe, pygagam"
+numba, fdasrsf, kmedoids, leidenalg, igraph, tslearn, scanpy, pyranges, circe, pygagam"
 
     # mount point for the bound greta/ folder
     mkdir -p /greta
@@ -196,9 +195,6 @@ numba, fdasrsf, kmedoids, leidenalg, igraph, tslearn, goatools, scanpy, pyranges
 %runscript
     exec python /greta/run_experiment.py "$@"
 
-%apprun enrichment
-    exec python /greta/enrichment.py "$@"
-
 %apprun s0
     exec python /greta/obtain_matrices.py "$@"
 
@@ -217,4 +213,4 @@ numba, fdasrsf, kmedoids, leidenalg, igraph, tslearn, goatools, scanpy, pyranges
     python -c "import petsc4py, slepc4py; petsc4py.init(); slepc4py.init(); \
 from petsc4py import PETSc; from slepc4py import SLEPc"
     python -c "import numpy, scipy, pandas, anndata, mudata, sklearn, matplotlib, plotly, joblib, pygam, \
-numba, fdasrsf, kmedoids, leidenalg, igraph, tslearn, goatools, scanpy, pyranges, circe, pygagam"
+numba, fdasrsf, kmedoids, leidenalg, igraph, tslearn, scanpy, pyranges, circe, pygagam"

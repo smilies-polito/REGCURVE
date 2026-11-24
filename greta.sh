@@ -1,0 +1,218 @@
+#!/bin/bash
+#SBATCH --job-name=greta
+#SBATCH --output=logs/greta_%x_%j.out
+#SBATCH --error=logs/greta_%x_%j.err
+#SBATCH --mem=64G
+#SBATCH --cpus-per-task=16
+#SBATCH --partition=serics_gpu
+#
+# GRETA: every experiment of the paper, as one script. Lives next to the code folder:
+#     /home/lmartini/alessia/greta.sh      this script
+#     /home/lmartini/alessia/greta/        code, container/, output/, logs/
+#
+# Usage (from anywhere; each step submits its own Slurm jobs and prints their ids):
+#     ./greta.sh <step> [dataset ...]       datasets: share_seq 10x_genomics (default: both)
+#
+# Steps, in pipeline order (each reads the outputs of the previous ones):
+#     preprocess   RNA/ATAC preprocessing of each dataset                       preprocessing.<dataset>
+#     ti           embedding, Palantir, CellRank, GRETA input MuData            preprocessing.ti_* / build_mudata
+#     domain       lineage domains: baseline + robustness settings (K, alpha)   lineage
+#     fit          main fit, B = 10000, and its gene labels (binned and gene)   lineage_fit, gene_labels
+#     sweep        robustness sweep of the fit around the baseline (B = 1000):  lineage_fit, gene_labels
+#                  B x seed, K, penalty order, n_lambda, domain alpha
+#     engines      share_seq/CellRank fit with pyGAM (B = 20) and mgcv          pygam_fit, test.compare_pygam,
+#                  (B = 20, 1000), compared with regcurve (needs sweep)         lineage_fit_mgcv (rust.sif)
+#     downstream   portraits, distances, clustering, evaluation, sensitivity    portraits ... clustering_sensitivity
+#                  arms: l2 + Ward, l2 + k-medoids (main), elastic + average
+#     chromatin    contribution of chromatin (B = 1000), then BH over the run   chromatin.structural(_bh)
+#     check        synthetic checks of the chromatin analysis                   chromatin.check_structural
+#     figures      share_seq figures (TI comparison, clusters, orders)          plot_code/*
+#     all          every step above in order, each waiting for the previous one (afterok)
+#
+# Environment: N_PERM_CHROMATIN (default 1000), PROJECT, CONTAINER.
+# Inside a job the script is called with STEP, DATASET and TOOL set; a failed call is reported, the
+# job goes on and exits non-zero at the end, so later steps submitted with afterok do not start.
+
+set -uo pipefail
+SCRIPT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")
+[ -n "${SLURM_JOB_ID:-}" ] && SCRIPT=${GRETA_SCRIPT:-$SCRIPT}       # sbatch runs a copy of the script
+PROJECT=${PROJECT:-/home/lmartini/alessia/greta}
+BIND_ROOT=$(dirname "$PROJECT")
+CONTAINER=${CONTAINER:-$PROJECT/container/nc.sif}
+NJ=${SLURM_CPUS_PER_TASK:-16}
+N_PERM_CHROMATIN=${N_PERM_CHROMATIN:-1000}
+TOOLS="cellrank palantir"
+
+# ------------------------------------------------------------------------- run names (main analysis)
+DOMAIN=alpha0.1_K20_beta10_qlo0.01_qhi0.99
+FIT_MAIN=regcurve/perm10000_nlam60_pen2_mass0.5_cond-none_seed0
+LABEL=alpha0.05_det0.05_pvgene_confirmnone
+PORTRAIT_L2=genesscreened_flattenfalse_axissigma_centremean_scalerms_grid50_splittrue
+PORTRAIT_ELASTIC=genesscreened_flattenfalse_axissigma_centrenone_scalearclength_grid50_splittrue
+CLUSTER_KMED=kmedoids_k2-15_init5_min10_seed0
+CHAIN_L2=$DOMAIN/$FIT_MAIN/$LABEL/$PORTRAIT_L2/l2/$CLUSTER_KMED
+
+# lineage domain settings: "alpha K"; the first is the baseline
+DOMAINS="0.1:20 0.1:10 0.1:15 0.1:25 0.1:30 0.05:20 0.2:20"
+# sweep fits: "domain_alpha K n_perm seed penalty_order n_lambda" (the baseline fit is 0.1 20 1000 0 2 60)
+SWEEP="0.1:20:20:0:2:60 0.1:20:20:1:2:60 0.1:20:20:2:2:60
+       0.1:20:100:0:2:60 0.1:20:100:1:2:60 0.1:20:100:2:2:60
+       0.1:20:500:0:2:60
+       0.1:20:1000:0:2:60 0.1:20:1000:1:2:60 0.1:20:1000:2:2:60
+       0.1:10:1000:0:2:60 0.1:15:1000:0:2:60 0.1:25:1000:0:2:60 0.1:30:1000:0:2:60
+       0.1:20:1000:0:3:60 0.1:20:1000:0:2:30 0.1:20:1000:0:2:120
+       0.05:20:1000:0:2:60 0.2:20:1000:0:2:60"
+
+domain_run() { echo "alpha$1_K$2_beta10_qlo0.01_qhi0.99"; }
+
+# =================================================================================== inside a job
+FAILED=()
+run() {                                     # run [container] "command"
+    local sif=$CONTAINER
+    [ $# -eq 2 ] && { sif=$1; shift; }
+    echo "[greta] $(date +%H:%M:%S) $1"
+    apptainer exec --bind "$BIND_ROOT:$BIND_ROOT" "$sif" bash -c "$1" \
+        || { echo "[greta] FAILED: $1"; FAILED+=("$1"); }
+}
+
+step_preprocess() {                         # DATASET
+    case "$DATASET" in
+        share_seq)    run "python3 -m preprocessing.share_seq --stage all --n-jobs 8" ;;
+        10x_genomics) run "$PROJECT/container/container.sif" "python3 -m preprocessing.10x_genomics --stage all --n-jobs 8" ;;
+    esac
+}
+
+step_ti() {                                 # DATASET
+    local root
+    case "$DATASET" in share_seq) root="TAC-1" ;; 10x_genomics) root="RG, Astro, OPC" ;; esac
+    run "python3 -m preprocessing.ti_embed --out output/$DATASET --dataset $DATASET --root-celltype '$root' --neighbor-pcs 10 --n-neighbors 30"
+    run "python3 -m preprocessing.ti_palantir --out output/$DATASET --n-jobs -1"
+    run "python3 -m preprocessing.ti_cellrank --out output/$DATASET --n-jobs 8 --use-petsc"
+    for tool in $TOOLS; do run "python3 -m preprocessing.build_mudata --out output/$DATASET --tool $tool"; done
+}
+
+step_domain() {                             # DATASET TOOL
+    for d in $DOMAINS; do
+        IFS=: read -r a k <<< "$d"
+        run "python3 -m lineage --dataset $DATASET --tool $TOOL --output output --alpha $a --n-basis $k --beta 10.0 --q-lo 0.01 --q-hi 0.99"
+    done
+}
+
+fit_and_label() {                           # domain_alpha K n_perm seed penalty_order n_lambda
+    local dom fit
+    dom=$(domain_run "$1" "$2")
+    fit=regcurve/perm$3_nlam$6_pen$5_mass0.5_cond-none_seed$4
+    run "python3 -m lineage_fit --dataset $DATASET --tool $TOOL --output output --domain-run $dom --n-perm $3 --n-lambda $6 --penalty-order $5 --min-basis-mass-ratio 0.5 --seed $4"
+    run "python3 -m gene_labels --dataset $DATASET --tool $TOOL --output output --domain-run $dom --fit-run $fit --alpha 0.05 --min-detect 0.05"
+    [ "$3" -ge 1000 ] && run "python3 -m gene_labels --dataset $DATASET --tool $TOOL --output output --domain-run $dom --fit-run $fit --alpha 0.05 --min-detect 0.05 --pvalue gene"
+}
+
+step_fit()   { fit_and_label 0.1 20 10000 0 2 60; }                          # DATASET TOOL
+step_sweep() { for s in $SWEEP; do IFS=: read -r a k b seed pen lam <<< "$s"; fit_and_label "$a" "$k" "$b" "$seed" "$pen" "$lam"; done; }
+
+step_engines() {                            # share_seq / cellrank only, baseline domain
+    local d="--dataset share_seq --tool cellrank --output output --domain-run $DOMAIN"
+    local rc20=regcurve/perm20_nlam60_pen2_mass0.5_cond-none_seed0 rc1000=regcurve/perm1000_nlam60_pen2_mass0.5_cond-none_seed0
+    run "python3 -m pygam_fit $d --n-perm 20 --seed 0 --n-jobs 8"
+    for b in 20 1000; do
+        run "$PROJECT/container/rust.sif" "python3 -m lineage_fit_mgcv $d --n-perm $b --seed 0 --method REML --n-jobs 8"
+    done
+    run "python3 -m test.compare_pygam $d --runs $rc20 mgcv/perm20_mass0.5_cond-none_seed0_REML pygam/spl20_GCV_lam0.001-100000x17_perm20_det0.05_grid100_seed0"
+    run "python3 -m test.compare_pygam $d --runs $rc1000 mgcv/perm1000_mass0.5_cond-none_seed0_REML"
+}
+
+step_downstream() {                         # DATASET TOOL: three arms on the main fit and labels
+    local common="--dataset $DATASET --tool $TOOL --output output --domain-run $DOMAIN --fit-run $FIT_MAIN --label-run $LABEL"
+    local por dist clu
+    run "python3 -m portraits $common --distance l2"
+    run "python3 -m distances $common --portrait-run $PORTRAIT_L2 --distance l2 --n-jobs $NJ"
+    for method in ward kmedoids; do
+        clu=ward_k2-15_min10_seed0; [ $method = kmedoids ] && clu=$CLUSTER_KMED
+        run "python3 -m clustering $common --portrait-run $PORTRAIT_L2 --distance-run l2 --method $method --n-jobs $NJ"
+        run "python3 -m evaluation $common --portrait-run $PORTRAIT_L2 --distance-run l2 --cluster-run $clu"
+        run "python3 -m clustering_sensitivity $common --portrait-run $PORTRAIT_L2 --distance-run l2 --cluster-run $clu"
+    done
+    por=$PORTRAIT_ELASTIC; dist=elastic_pts50_symtrue; clu=average_k2-15_min10_seed0
+    run "python3 -m portraits $common --distance elastic"
+    run "python3 -m distances $common --portrait-run $por --distance elastic --n-jobs $NJ"
+    run "python3 -m clustering $common --portrait-run $por --distance-run $dist --method average --phases --n-jobs $NJ"
+    run "python3 -m evaluation $common --portrait-run $por --distance-run $dist --cluster-run $clu"
+    run "python3 -m clustering_sensitivity $common --portrait-run $por --distance-run $dist --cluster-run $clu"
+}
+
+step_chromatin() {                          # DATASET TOOL
+    run "python3 -m chromatin.structural --dataset $DATASET --tool $TOOL --output output --domain-run $DOMAIN --fit-run $FIT_MAIN --label-run $LABEL --portrait-run $PORTRAIT_L2 --distance-run l2 --cluster-run $CLUSTER_KMED --n-perm $N_PERM_CHROMATIN --n-jobs $NJ"
+}
+
+step_chromatin_bh() {
+    run "python3 -m chromatin.structural_bh --output output --chain $CHAIN_L2 --run eused_kselect_perm${N_PERM_CHROMATIN}_boot20x0.8_seed0"
+}
+
+step_check() { run "python3 -m chromatin.check_structural"; }
+
+step_figures() {                            # share_seq
+    local out=output/share_seq/lineage_figures
+    run "python3 plot_code/ti_comparison_figure.py --root output/share_seq --out $out"
+    run "python3 plot_code/lineage_figure.py --root output/share_seq --out $out"
+    run "python3 plot_code/order_figure.py --root output/share_seq --out $out"
+}
+
+if [ -n "${STEP:-}" ]; then
+    cd "$PROJECT"
+    echo "[greta] $(date +%F_%T) step $STEP ${DATASET:-} ${TOOL:-} on $(hostname)"
+    "step_${STEP//-/_}"
+    echo "[greta] $(date +%T) done, ${#FAILED[@]} failed call(s)"
+    for c in ${FAILED[@]+"${FAILED[@]}"}; do echo "[greta]   $c"; done
+    [ ${#FAILED[@]} -eq 0 ]
+    exit $?
+fi
+
+# ================================================================================== submit mode
+STEP_ARG=${1:-}
+shift || true
+DATASETS=${*:-share_seq 10x_genomics}
+for ds in $DATASETS; do
+    case "$ds" in share_seq|10x_genomics) ;; *) echo "unknown dataset $ds"; exit 1 ;; esac
+done
+mkdir -p "$PROJECT/logs"
+DEP=""                                      # afterok dependency on the previous step (step "all")
+
+submit() {                                  # submit <step> <dataset> <tool> [sbatch options]: prints the job id
+    local step=$1 ds=$2 tool=$3; shift 3
+    sbatch --parsable --job-name="greta_${step}${ds:+_$ds}${tool:+_$tool}" --chdir="$PROJECT" \
+        ${DEP:+--dependency=afterok:$DEP} "$@" \
+        --export=ALL,PROJECT="$PROJECT",GRETA_SCRIPT="$SCRIPT",N_PERM_CHROMATIN="$N_PERM_CHROMATIN",STEP="$step",DATASET="$ds",TOOL="$tool" \
+        "$SCRIPT"
+}
+
+submit_step() {                             # submits one step; sets IDS to its job ids (colon-separated)
+    local s=$1 ids=() ds tool
+    case "$s" in
+        preprocess|ti)
+            for ds in $DATASETS; do ids+=("$(submit "$s" "$ds" "")"); done ;;
+        domain|fit|sweep|downstream)
+            for ds in $DATASETS; do for tool in $TOOLS; do ids+=("$(submit "$s" "$ds" "$tool")"); done; done ;;
+        engines)
+            ids+=("$(submit engines share_seq cellrank)") ;;
+        chromatin)
+            for ds in $DATASETS; do for tool in $TOOLS; do ids+=("$(submit chromatin "$ds" "$tool")"); done; done
+            local saved=$DEP; DEP=$(IFS=:; echo "${ids[*]}")
+            ids+=("$(submit chromatin_bh "" "" --cpus-per-task=1 --mem=4G)"); DEP=$saved ;;
+        check)
+            ids+=("$(submit check "" "" --cpus-per-task=4 --mem=8G)") ;;
+        figures)
+            ids+=("$(submit figures share_seq "" --cpus-per-task=1 --mem=16G)") ;;
+        *)  echo "unknown step '$s'; see the header of $SCRIPT"; exit 1 ;;
+    esac
+    IDS=$(IFS=:; echo "${ids[*]}")
+    echo "submitted $s: $IDS"
+}
+
+case "$STEP_ARG" in
+    all)
+        for s in preprocess ti domain fit sweep engines downstream chromatin figures; do
+            submit_step "$s"; DEP=$IDS
+        done ;;
+    "") sed -n '9,32p' "$SCRIPT"; exit 1 ;;
+    *)  submit_step "$STEP_ARG" ;;
+esac

@@ -12,7 +12,6 @@ fast-array-utils==1.5.1
 fdasrsf==2.7.2
 fonttools==4.66.1
 formulaic==1.2.2
-goatools==1.6.5
 google-crc32c==1.9.0
 h5py==3.16.0
 idna==3.20

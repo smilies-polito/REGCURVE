@@ -42,7 +42,7 @@ FATE_COL = {"Hair Shaft": "#55a868", "TAC-2 (IRS)": "#c44e52", "Medulla": "#8172
 CLU = plt.get_cmap("tab10").colors
 RUN = dict(domain="lineage_domain/alpha0.1_K20_beta10_qlo0.01_qhi0.99",
            clusters="clusters/*/*/*/*pvgene*/*centremean*/l2/kmedoids*",
-           annotation="cluster_annotation/*/*/*/*pvgene*/*centremean*/l2/kmedoids*/*ampw*/*")
+           evaluation="evaluation/*/*/*/*pvgene*/*centremean*/l2/kmedoids*/*ampw*")
 
 
 def stage(root, name):
@@ -163,7 +163,7 @@ def panel_lags(fig, spec, root, dataset, lineages, matches):
     cluster lag with CellRank (blue) and Palantir (orange) with 95% bootstrap intervals."""
     rows = []
     for lin, _, nice in lineages:
-        an = {t: pd.read_csv(os.path.join(stage(root, "annotation"), f"{dataset}-{t}-{lin}__3d_annotation.tsv"),
+        an = {t: pd.read_csv(os.path.join(stage(root, "evaluation"), f"{dataset}-{t}-{lin}__3d_clusters.tsv"),
                              sep="\t").set_index("cluster") for t in TOOL}
         short = {"Hair Shaft": "HS", "TAC-2 (IRS)": "IRS", "Medulla": "Medulla"}[nice]
         for c_cr, c_pa in matches[lin].items():
