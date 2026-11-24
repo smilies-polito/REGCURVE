@@ -36,13 +36,31 @@ plt.rcParams.update({"font.size": 6.5, "axes.spines.top": False, "axes.spines.ri
                      "axes.linewidth": 0.6, "svg.fonttype": "none", "pdf.fonttype": 42})
 PAGE = (6.22, 8.3)       # text block of the SCITEPRESS template, leaving room for the caption
 TOOL = {"cellrank": ("CellRank", "#4c72b0"), "palantir": ("Palantir", "#dd8452")}
-LINEAGES = {"share_seq": (("Hair_Shaft_cuticle.cortex", "Hair Shaft-cuticle.cortex", "Hair Shaft"),
-                          ("TAC_2", "TAC-2", "TAC-2 (IRS)"), ("Medulla", "Medulla", "Medulla"))}
-FATE_COL = {"Hair Shaft": "#55a868", "TAC-2 (IRS)": "#c44e52", "Medulla": "#8172b3"}
+DATASETS = ("share_seq", "10x_genomics")
+NICE = {"share_seq": {"Hair_Shaft_cuticle.cortex": "Hair Shaft", "TAC_2": "TAC-2 (IRS)"}}
+SHORT = {"Hair Shaft": "HS", "TAC-2 (IRS)": "IRS"}
+FATES = ("#55a868", "#8172b3", "#c44e52", "#937860", "#da8bc3")     # lineage colours, in name order
+SUMMARY = []                                                      # (key, value) rows of <stem>_summary.tsv
 CLU = plt.get_cmap("tab10").colors
 RUN = dict(domain="lineage_domain/alpha0.1_K20_beta10_qlo0.01_qhi0.99",
            clusters="clusters/*/*/*/*pvgene*/*centremean*/l2/kmedoids*",
            evaluation="evaluation/*/*/*/*pvgene*/*centremean*/l2/kmedoids*/*ampw*")
+
+
+def lineages(root, dataset):
+    """{tool: [(lineage code, name in the membership table, display name)]} of the adequate lineages."""
+    d = pd.read_csv(os.path.join(stage(root, "domain"), "domain.tsv"), sep="\t")
+    d = d[d.adequate.astype(str).str.lower().eq("true")]
+    out = {}
+    for t in TOOL:
+        rows = [(c[len(f"{dataset}-{t}-"):], raw) for c, raw in zip(d[d.tool == t].code, d[d.tool == t].lineage)]
+        out[t] = sorted(((lin, raw, NICE.get(dataset, {}).get(lin, raw)) for lin, raw in rows), key=lambda x: x[2])
+    return out
+
+
+def fate_colours(by_tool):
+    names = sorted({nice for v in by_tool.values() for _, _, nice in v})
+    return {n: FATES[i % len(FATES)] for i, n in enumerate(names)}
 
 
 def stage(root, name):
@@ -56,12 +74,12 @@ def letter(ax, s, x=-0.12, y=1.06):
     ax.text(x, y, s, transform=ax.transAxes, fontsize=9, fontweight="bold", va="bottom")
 
 
-def panel_pseudotime(ax, root, lineages):
+def panel_pseudotime(ax, root, lineages, fate_col):
     pt = {t: pd.read_csv(os.path.join(root, f"pseudotime_{t}.csv"), header=None, index_col=0)[1] for t in TOOL}
     cells = pt["cellrank"].index.intersection(pt["palantir"].index)
     m = pd.read_csv(os.path.join(root, "membership_cellrank.csv"), index_col=0).reindex(cells)
     fate = m.idxmax(axis=1).map({raw: nice for _, raw, nice in lineages})
-    for f, col in FATE_COL.items():
+    for f, col in ((n, fate_col[n]) for _, _, n in lineages):
         k = (fate == f).to_numpy()
         ax.scatter(pt["cellrank"][cells][k], pt["palantir"][cells][k], s=1.2, color=col, alpha=0.5, lw=0,
                    label=f, rasterized=True)
@@ -69,18 +87,23 @@ def panel_pseudotime(ax, root, lineages):
     rho = spearmanr(pt["cellrank"][cells], pt["palantir"][cells])[0]
     ax.set_xlabel("CellRank pseudotime"); ax.set_ylabel("Palantir pseudotime")
     ax.set_title(f"pseudotime of {len(cells):,} cells\nKendall τ = {tau:.2f}, Spearman ρ = {rho:.2f}", fontsize=7)
+    SUMMARY.extend([("n_cells_common", len(cells)), ("kendall_tau", tau), ("spearman_rho", rho)])
     ax.legend(title="CellRank most likely fate", fontsize=5.5, title_fontsize=5.5, markerscale=5, frameon=False,
               loc="upper left")
     letter(ax, "a")
 
 
 def panel_fate(ax, root):
-    bins = np.linspace(1 / 3, 1, 34)
+    mem = {t: pd.read_csv(os.path.join(root, f"membership_{t}.csv"), index_col=0) for t in TOOL}
+    lo = 1 / max(m.shape[1] for m in mem.values())
+    bins = np.linspace(lo, 1, 34)
     for t, (name, col) in TOOL.items():
-        m = pd.read_csv(os.path.join(root, f"membership_{t}.csv"), index_col=0)
+        m = mem[t]
         p = m.div(m.sum(axis=1), axis=0).max(axis=1)
+        SUMMARY.extend([(f"{t}_n_lineages", m.shape[1]), (f"{t}_frac_fate_gt_0.9", float(np.mean(p > 0.9)))])
         ax.hist(p, bins=bins, color=col, alpha=0.55, label=f"{name}: {np.mean(p > 0.9):.0%} of cells > 0.9")
     ax.axvline(0.9, color="0.3", lw=0.6)
+    ax.set_xlim(lo - 0.02, 1.02)
     ax.set_xlabel("most likely fate probability"); ax.set_ylabel("cells")
     ax.set_title("confidence of the fate assignment", fontsize=7)
     ax.legend(fontsize=5.5, frameon=False, loc="upper center")
@@ -93,7 +116,10 @@ def panel_domain(ax, root, lineages):
     for j, (t, (name, col)) in enumerate(TOOL.items()):
         sub = d[d.tool == t].set_index("lineage")
         for i, (_, raw, nice) in enumerate(lineages):
+            if raw not in sub.index:
+                continue
             r = sub.loc[raw]
+            SUMMARY.extend([(f"{t}_{nice}_{k}", r[k]) for k in ("n_cells", "n_eff", "retained_mass")])
             xx = x[i] + (j - 0.5) * 0.38
             ax.bar(xx, r.n_cells, width=0.36, color=col, alpha=0.35)
             ax.bar(xx, r.n_eff, width=0.36, color=col, alpha=0.95)
@@ -129,7 +155,10 @@ def panel_genes(ax, labels, lineages):
             else:   # beside the bar, in the colour of the segment
                 ax.text(x[i] + 0.33, bottom + v / 2, f"{v:,}", ha="left", va="center", fontsize=5.5, color=c)
             bottom += v
-        ax.text(x[i], bottom + 60, f"Jaccard {len(a & b) / len(a | b):.2f}", ha="center", fontsize=5.5)
+        ax.text(x[i], bottom + 0.012 * ax.get_ylim()[1] + 10, f"Jaccard {len(a & b) / len(a | b):.2f}", ha="center",
+                fontsize=5.5)
+        SUMMARY.extend([(f"{nice}_genes_cellrank_only", parts[0]), (f"{nice}_genes_shared", parts[1]),
+                        (f"{nice}_genes_palantir_only", parts[2]), (f"{nice}_jaccard", len(a & b) / len(a | b))])
     ax.set_xticks(x, [nice for _, _, nice in lineages]); ax.set_ylabel("genes")
     ax.set_xlim(-0.5, len(lineages) - 0.5 + 0.15)   # room for the labels beside the last bar
     ax.set_ylim(0, ax.get_ylim()[1] * 1.22)
@@ -154,28 +183,37 @@ def contingency(ax, cr, pa, nice):
     ax.set_yticks(range(frac.shape[0]), [f"c{c}" for c in frac.index], fontsize=6)
     ax.set_xlabel("Palantir cluster", fontsize=6); ax.set_ylabel("CellRank cluster", fontsize=6)
     ax.spines[:].set_visible(False); ax.tick_params(length=0)
-    ax.set_title(f"{nice}\n{len(g):,} shared genes, ARI {adjusted_rand_score(cr[g], pa[g]):.2f}", fontsize=7)
+    ari = adjusted_rand_score(cr[g], pa[g])
+    ax.set_title(f"{nice}\n{len(g):,} shared genes, ARI {ari:.2f}", fontsize=7)
+    diag = frac.max(axis=1)
+    SUMMARY.extend([(f"{nice}_ari", ari), (f"{nice}_k_cellrank", frac.shape[0]), (f"{nice}_k_palantir", frac.shape[1]),
+                    (f"{nice}_matched_share_min", diag.min()), (f"{nice}_matched_share_max", diag.max())])
     return frac
 
 
-def panel_lags(fig, spec, root, dataset, lineages, matches):
+def panel_lags(fig, spec, root, dataset, lineages, matches, fate_col, out_rows):
     """One row per cluster (CellRank cluster and its matched Palantir cluster), one column per chromatin axis:
     cluster lag with CellRank (blue) and Palantir (orange) with 95% bootstrap intervals."""
     rows = []
     for lin, _, nice in lineages:
         an = {t: pd.read_csv(os.path.join(stage(root, "evaluation"), f"{dataset}-{t}-{lin}__3d_clusters.tsv"),
                              sep="\t").set_index("cluster") for t in TOOL}
-        short = {"Hair Shaft": "HS", "TAC-2 (IRS)": "IRS", "Medulla": "Medulla"}[nice]
+        short = SHORT.get(nice, nice)
         for c_cr, c_pa in matches[lin].items():
             a = an["cellrank"].loc[c_cr]
             clu = f"c{c_cr}" if c_cr == c_pa else f"c{c_cr}/c{c_pa}"
             rows.append((f"{short} {clu} · {a['dominant_axis']} {a['dominant_direction']}", nice,
                          {"cellrank": a, "palantir": an["palantir"].loc[c_pa]}))
+            for t, r in rows[-1][2].items():
+                out_rows.append(dict(lineage=nice, cluster_cellrank=c_cr, cluster_palantir=c_pa, tool=t,
+                                     **{f"median_lag_{m}": r[f"median_lag_{m}"] for m in ("D", "P")},
+                                     **{f"lag_{m}_ci_{b}": r[f"lag_{m}_ci_{b}"] for m in ("D", "P")
+                                        for b in ("low", "high")}))
     y = np.arange(len(rows))[::-1].astype(float)
     sub = spec.subgridspec(1, 3, width_ratios=[0.3, 1, 1], wspace=0.08)
     lab = fig.add_subplot(sub[0, 0]); lab.axis("off"); lab.set_ylim(-0.6, len(rows) - 0.4)
     for yy, (text, nice, _) in zip(y, rows):
-        lab.text(1.0, yy, text, ha="right", va="center", fontsize=6, color=FATE_COL[nice])
+        lab.text(1.0, yy, text, ha="right", va="center", fontsize=6, color=fate_col[nice])
     letter(lab, "f", x=-0.05, y=1.03)
     for j, m in enumerate(("D", "P")):
         ax = fig.add_subplot(sub[0, j + 1])
@@ -210,26 +248,34 @@ def panel_lags(fig, spec, root, dataset, lineages, matches):
 
 
 def figure(root, dataset, out):
-    lineages = LINEAGES[dataset]
+    by_tool = lineages(root, dataset)
+    fate_col = fate_colours(by_tool)
+    union = sorted({x for v in by_tool.values() for x in v}, key=lambda x: x[2])
+    pal = {lin for lin, _, _ in by_tool["palantir"]}
+    shared = [x for x in by_tool["cellrank"] if x[0] in pal]          # lineages found by both tools
+    SUMMARY.clear()
     fig = plt.figure(figsize=PAGE)
     gs = fig.add_gridspec(3, 1, height_ratios=[0.8, 0.8, 1.9], hspace=0.48, top=0.96, bottom=0.05, left=0.1, right=0.98)
     top = gs[0].subgridspec(1, 2, wspace=0.35)
-    panel_pseudotime(fig.add_subplot(top[0, 0]), root, lineages)
+    panel_pseudotime(fig.add_subplot(top[0, 0]), root, by_tool["cellrank"], fate_col)
     panel_fate(fig.add_subplot(top[0, 1]), root)
     mid = gs[1].subgridspec(1, 2, wspace=0.3)
-    panel_domain(fig.add_subplot(mid[0, 0]), root, lineages)
-    labels = {(t, lin): genes_and_labels(root, dataset, t, lin) for t in TOOL for lin, _, _ in lineages}
-    panel_genes(fig.add_subplot(mid[0, 1]), labels, lineages)
+    panel_domain(fig.add_subplot(mid[0, 0]), root, union)
+    labels = {(t, lin): genes_and_labels(root, dataset, t, lin) for t in TOOL for lin, _, _ in shared}
+    panel_genes(fig.add_subplot(mid[0, 1]), labels, shared)
     bot = gs[2].subgridspec(2, 3, height_ratios=[1, 2.4], hspace=0.55, wspace=0.45)
     matches = {}
-    for k, (lin, _, nice) in enumerate(lineages):
+    for k, (lin, _, nice) in enumerate(shared):
         ax = fig.add_subplot(bot[0, k])
         frac = contingency(ax, labels[("cellrank", lin)], labels[("palantir", lin)], nice)
         matches[lin] = frac.idxmax(axis=1).to_dict()
         if k == 0:
             letter(ax, "e", x=-0.35, y=1.15)
-    panel_lags(fig, bot[1, :], root, dataset, lineages, matches)
+    lag_rows = []
+    panel_lags(fig, bot[1, :], root, dataset, shared, matches, fate_col, lag_rows)
     stem = os.path.join(out, f"figure_{dataset}_ti_comparison")
+    pd.DataFrame(SUMMARY, columns=["key", "value"]).to_csv(f"{stem}_summary.tsv", sep="\t", index=False)
+    pd.DataFrame(lag_rows).to_csv(f"{stem}_lags.tsv", sep="\t", index=False)
     for ext in ("svg", "pdf"):
         fig.savefig(f"{stem}.{ext}", dpi=300)
         print("saved", f"{stem}.{ext}")
@@ -240,7 +286,7 @@ def figure(root, dataset, out):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", required=True)
-    ap.add_argument("--dataset", default="share_seq", choices=sorted(LINEAGES))
+    ap.add_argument("--dataset", default="share_seq", choices=DATASETS)
     ap.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     os.makedirs(args.out, exist_ok=True)

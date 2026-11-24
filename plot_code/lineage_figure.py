@@ -44,11 +44,25 @@ CLU = plt.get_cmap("tab10").colors
 VIEWS = (("E", "D"), ("D", "P"), ("E", "P"))
 N_MEMBERS = 30
 CLUSTERS_PER_PAGE = 2
-LINEAGES = {"share_seq": (("Hair_Shaft_cuticle.cortex", "Hair Shaft"), ("Medulla", "Medulla"), ("TAC_2", "TAC-2 (IRS)"))}
+DATASETS = ("share_seq", "10x_genomics")
+# display names; any other lineage keeps the name given by the membership table
+NICE = {"share_seq": {"Hair_Shaft_cuticle.cortex": "Hair Shaft", "TAC_2": "TAC-2 (IRS)"}}
+DOMAIN = "lineage_domain/alpha0.1_K20_beta10_qlo0.01_qhi0.99/domain.tsv"
 RUN = dict(portraits="*/*/*/*pvgene*/*centremean*", clusters="*/*/*/*pvgene*/*centremean*/l2/kmedoids*",
            evaluation="*/*/*/*pvgene*/*centremean*/l2/kmedoids*/*ampw*")
 LABEL = dict(fontsize=5.5, ha="right", va="bottom", bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="none", alpha=0.85))
 MED = r"$\mathrm{med}_w$"
+
+
+def lineages(root: str, dataset: str, tool: str) -> list:
+    """(lineage code, display name) of every adequate lineage of the tool, from the lineage-domain table."""
+    d = pd.read_csv(os.path.join(root, DOMAIN), sep="\t")
+    d = d[(d.tool == tool) & d.adequate.astype(str).str.lower().eq("true")]
+    out = []
+    for code, name in zip(d.code, d.lineage):
+        lin = code[len(f"{dataset}-{tool}-"):]
+        out.append((lin, NICE.get(dataset, {}).get(lin, name)))
+    return sorted(out, key=lambda x: x[1])
 
 
 def stage(root: str, name: str) -> str:
@@ -251,13 +265,13 @@ def figure(root, dataset, tool, lin, name, out):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", required=True, help="<output>/<dataset>")
-    ap.add_argument("--dataset", default="share_seq", choices=sorted(LINEAGES))
+    ap.add_argument("--dataset", default="share_seq", choices=DATASETS)
     ap.add_argument("--tool", nargs="+", default=["cellrank", "palantir"])
     ap.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     os.makedirs(args.out, exist_ok=True)
     for tool in args.tool:
-        for lin, name in LINEAGES[args.dataset]:
+        for lin, name in lineages(args.root, args.dataset, tool):
             figure(args.root, args.dataset, tool, lin, name, args.out)
 
 

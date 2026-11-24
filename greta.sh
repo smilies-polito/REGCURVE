@@ -26,7 +26,7 @@
 #                  arms: l2 + Ward, l2 + k-medoids (main), elastic + average
 #     chromatin    contribution of chromatin (B = 1000), then BH over the run   chromatin.structural(_bh)
 #     check        synthetic checks of the chromatin analysis                   chromatin.check_structural
-#     figures      share_seq figures (TI comparison, clusters, orders)          plot_code/*
+#     figures      figures per dataset (TI comparison, clusters, orders, chromatin) plot_code/*
 #     all          every step above in order, each waiting for the previous one (afterok)
 #
 # Environment: N_PERM_CHROMATIN (default 1000), PROJECT, CONTAINER.
@@ -150,11 +150,12 @@ step_chromatin_bh() {
 
 step_check() { run "python3 -m chromatin.check_structural"; }
 
-step_figures() {                            # share_seq
-    local out=output/share_seq/lineage_figures
-    run "python3 plot_code/ti_comparison_figure.py --root output/share_seq --out $out"
-    run "python3 plot_code/lineage_figure.py --root output/share_seq --out $out"
-    run "python3 plot_code/order_figure.py --root output/share_seq --out $out"
+step_figures() {                            # DATASET
+    local r="--root output/$DATASET --dataset $DATASET --out output/$DATASET/lineage_figures"
+    run "python3 plot_code/ti_comparison_figure.py $r"
+    run "python3 plot_code/lineage_figure.py $r"
+    run "python3 plot_code/order_figure.py $r"
+    run "python3 plot_code/chromatin_figure.py $r"
 }
 
 if [ -n "${STEP:-}" ]; then
@@ -201,7 +202,7 @@ submit_step() {                             # submits one step; sets IDS to its 
         check)
             ids+=("$(submit check "" "" --cpus-per-task=4 --mem=8G)") ;;
         figures)
-            ids+=("$(submit figures share_seq "" --cpus-per-task=1 --mem=16G)") ;;
+            for ds in $DATASETS; do ids+=("$(submit figures "$ds" "" --cpus-per-task=1 --mem=16G)"); done ;;
         *)  echo "unknown step '$s'; see the header of $SCRIPT"; exit 1 ;;
     esac
     IDS=$(IFS=:; echo "${ids[*]}")

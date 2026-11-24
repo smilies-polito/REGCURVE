@@ -122,7 +122,7 @@ def panel(fig, spec, name, n, lr, q, an):
 
 def figure(root, dataset, tool, out):
     data = []
-    for lin, name in lf.LINEAGES[dataset]:
+    for lin, name in lf.lineages(root, dataset, tool):
         d = lf.load(root, dataset, tool, lin)
         data.append((name, *table(d), d["an"]))
     heights = [BAR_IN + ROW_IN * len(x[1]) for x in data]
@@ -155,7 +155,7 @@ def figure(root, dataset, tool, out):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", required=True)
-    ap.add_argument("--dataset", default="share_seq", choices=sorted(lf.LINEAGES))
+    ap.add_argument("--dataset", default="share_seq", choices=lf.DATASETS)
     ap.add_argument("--tool", nargs="+", default=["cellrank", "palantir"])
     ap.add_argument("--out", required=True)
     args = ap.parse_args(argv)
