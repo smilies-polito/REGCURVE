@@ -156,6 +156,7 @@ step_figures() {                            # DATASET
     run "python3 plot_code/lineage_figure.py $r"
     run "python3 plot_code/order_figure.py $r"
     run "python3 plot_code/chromatin_figure.py $r"
+    [ "$DATASET" = share_seq ] && run "python3 plot_code/marker_genes.py --root output/share_seq --out output/share_seq/lineage_figures"
 }
 
 if [ -n "${STEP:-}" ]; then
