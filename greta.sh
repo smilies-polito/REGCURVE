@@ -27,7 +27,11 @@
 #     chromatin    contribution of chromatin (B = 1000), then BH over the run   chromatin.structural(_bh)
 #     check        synthetic checks of the chromatin analysis                   chromatin.check_structural
 #     figures      figures per dataset (TI comparison, clusters, orders, chromatin) plot_code/*
-#     all          every step above in order, each waiting for the previous one (afterok)
+#     hyper        share_seq only: hyperparameter exploration, one job per variant   preprocessing.share_seq (gagam),
+#                  (HYPER: K, detection, distal range); each variant in its own       build_mudata, lineage ...
+#                  root output/hyper/<variant>, main chain with k-medoids, B = 10000  evaluation
+#     hyper_figures  comparison of every variant with the main analysis              plot_code/hyper_figure.py
+#     all          preprocess ... figures in order (not hyper), each waiting for the previous one (afterok)
 #
 # Environment: N_PERM_CHROMATIN (default 1000), PROJECT, CONTAINER.
 # Inside a job the script is called with STEP, DATASET and TOOL set; a failed call is reported, the
@@ -62,6 +66,12 @@ SWEEP="0.1:20:20:0:2:60 0.1:20:20:1:2:60 0.1:20:20:2:2:60
        0.1:10:1000:0:2:60 0.1:15:1000:0:2:60 0.1:25:1000:0:2:60 0.1:30:1000:0:2:60
        0.1:20:1000:0:3:60 0.1:20:1000:0:2:30 0.1:20:1000:0:2:120
        0.05:20:1000:0:2:60 0.2:20:1000:0:2:60"
+
+# hyperparameter exploration (share_seq): "<variant>:<K>:<min_detect>:<distal bp>"; baseline 20 0.05 250000
+HYPER="K10:10:0.05:250000 K15:15:0.05:250000 K25:25:0.05:250000 K30:30:0.05:250000
+       det0.01:20:0.01:250000 det0.02:20:0.02:250000 det0.1:20:0.1:250000
+       dist50k:20:0.05:50000 dist100k:20:0.05:100000 dist500k:20:0.05:500000"
+HYPER_ROOT=output/hyper
 
 domain_run() { echo "alpha$1_K$2_beta10_qlo0.01_qhi0.99"; }
 
@@ -159,6 +169,44 @@ step_figures() {                            # DATASET
     [ "$DATASET" = share_seq ] && run "python3 plot_code/marker_genes.py --root output/share_seq --out output/share_seq/lineage_figures"
 }
 
+step_hyper() {                              # VARIANT (share_seq): own output root, main chain, k-medoids arm
+    local spec v k det dist root ds=share_seq main=output/share_seq f tool dom fit lab common
+    spec=$(tr ' ' '\n' <<< "$HYPER" | grep "^$VARIANT:") || { echo "unknown variant $VARIANT"; FAILED+=(variant); return; }
+    IFS=: read -r v k det dist <<< "$spec"
+    root=$HYPER_ROOT/$v; dom=$(domain_run 0.1 "$k"); fit=$FIT_MAIN; lab=alpha0.05_det${det}_pvgene_confirmnone
+    rm -rf "$root"; mkdir -p "$root/$ds"
+    if [ "$dist" != 250000 ]; then             # new P/D matrices; TI and RNA reused from the main analysis
+        for f in atac_annot.h5ad rna.h5ad rna_embedded.h5ad root.json; do ln -s "$PROJECT/$main/$f" "$root/$ds/$f"; done
+        for tool in $TOOLS; do for f in pseudotime_$tool.csv membership_$tool.csv states_$tool.csv ti_$tool.json; do
+            ln -s "$PROJECT/$main/$f" "$root/$ds/$f"; done; done
+        run "python3 -m preprocessing.share_seq --stage gagam --out $root/$ds --distal-distance-max $dist"
+        for tool in $TOOLS; do run "python3 -m preprocessing.build_mudata --out $root/$ds --tool $tool"; done
+    else
+        for tool in $TOOLS; do ln -s "$PROJECT/$main/greta_input_$tool.h5mu" "$root/$ds/"; done
+    fi
+    if [ "$k" = 20 ] && [ "$dist" = 250000 ]; then   # detection only: reuse the main domain and fit
+        mkdir -p "$root/$ds/lineage_domain" "$root/$ds/lineage_fit/$DOMAIN/regcurve"
+        ln -s "$PROJECT/$main/lineage_domain/$DOMAIN" "$root/$ds/lineage_domain/$DOMAIN"
+        ln -s "$PROJECT/$main/lineage_fit/$DOMAIN/$FIT_MAIN" "$root/$ds/lineage_fit/$DOMAIN/$FIT_MAIN"
+    fi
+    for tool in $TOOLS; do
+        common="--dataset $ds --tool $tool --output $root --domain-run $dom --fit-run $fit --label-run $lab"
+        if [ -L "$root/$ds/lineage_domain/$DOMAIN" ]; then :; else
+            run "python3 -m lineage --dataset $ds --tool $tool --output $root --alpha 0.1 --n-basis $k --beta 10.0 --q-lo 0.01 --q-hi 0.99"
+            run "python3 -m lineage_fit --dataset $ds --tool $tool --output $root --domain-run $dom --n-perm 10000 --n-lambda 60 --penalty-order 2 --min-basis-mass-ratio 0.5 --seed 0"
+        fi
+        run "python3 -m gene_labels --dataset $ds --tool $tool --output $root --domain-run $dom --fit-run $fit --alpha 0.05 --min-detect $det --pvalue gene"
+        run "python3 -m portraits $common --distance l2"
+        run "python3 -m distances $common --portrait-run $PORTRAIT_L2 --distance l2 --n-jobs $NJ"
+        run "python3 -m clustering $common --portrait-run $PORTRAIT_L2 --distance-run l2 --method kmedoids --n-jobs $NJ"
+        run "python3 -m evaluation $common --portrait-run $PORTRAIT_L2 --distance-run l2 --cluster-run $CLUSTER_KMED"
+    done
+}
+
+step_hyper_figures() {
+    run "python3 plot_code/hyper_figure.py --main output/share_seq --hyper $HYPER_ROOT --out $HYPER_ROOT/figures"
+}
+
 if [ -n "${STEP:-}" ]; then
     cd "$PROJECT"
     echo "[greta] $(date +%F_%T) step $STEP ${DATASET:-} ${TOOL:-} on $(hostname)"
@@ -181,9 +229,9 @@ DEP=""                                      # afterok dependency on the previous
 
 submit() {                                  # submit <step> <dataset> <tool> [sbatch options]: prints the job id
     local step=$1 ds=$2 tool=$3; shift 3
-    sbatch --parsable --job-name="greta_${step}${ds:+_$ds}${tool:+_$tool}" --chdir="$PROJECT" \
+    sbatch --parsable --job-name="greta_${step}${ds:+_$ds}${tool:+_$tool}${VARIANT:+_$VARIANT}" --chdir="$PROJECT" \
         ${DEP:+--dependency=afterok:$DEP} "$@" \
-        --export=ALL,PROJECT="$PROJECT",GRETA_SCRIPT="$SCRIPT",N_PERM_CHROMATIN="$N_PERM_CHROMATIN",STEP="$step",DATASET="$ds",TOOL="$tool" \
+        --export=ALL,PROJECT="$PROJECT",GRETA_SCRIPT="$SCRIPT",N_PERM_CHROMATIN="$N_PERM_CHROMATIN",STEP="$step",DATASET="$ds",TOOL="$tool",VARIANT="${VARIANT:-}" \
         "$SCRIPT"
 }
 
@@ -202,6 +250,11 @@ submit_step() {                             # submits one step; sets IDS to its 
             ids+=("$(submit chromatin_bh "" "" --cpus-per-task=1 --mem=4G)"); DEP=$saved ;;
         check)
             ids+=("$(submit check "" "" --cpus-per-task=4 --mem=8G)") ;;
+        hyper)
+            local spec
+            for spec in $HYPER; do VARIANT=${spec%%:*}; ids+=("$(submit hyper share_seq "")"); done; VARIANT="" ;;
+        hyper_figures)
+            ids+=("$(submit hyper_figures share_seq "" --cpus-per-task=1 --mem=16G)") ;;
         figures)
             for ds in $DATASETS; do ids+=("$(submit figures "$ds" "" --cpus-per-task=1 --mem=16G)"); done ;;
         *)  echo "unknown step '$s'; see the header of $SCRIPT"; exit 1 ;;
@@ -215,6 +268,6 @@ case "$STEP_ARG" in
         for s in preprocess ti domain fit sweep engines downstream chromatin figures; do
             submit_step "$s"; DEP=$IDS
         done ;;
-    "") sed -n '9,32p' "$SCRIPT"; exit 1 ;;
+    "") sed -n '9,36p' "$SCRIPT"; exit 1 ;;
     *)  submit_step "$STEP_ARG" ;;
 esac

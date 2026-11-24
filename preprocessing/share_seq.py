@@ -264,10 +264,14 @@ if __name__ == "__main__":
                         help="cap the number of metacells if memory is the binding constraint")
     parser.add_argument("--out", type=str, default=None,
                         help=f"output folder (default: {CFG['out']})")
+    parser.add_argument("--distal-distance-max", type=int, default=None,
+                        help=f"GAGAM distal range in bp (default: {CFG['distal_distance_max']})")
     args = parser.parse_args()
     CFG["n_jobs"] = args.n_jobs
     if args.max_metacells is not None:
         CFG["max_metacells"] = args.max_metacells
     if args.out is not None:
         CFG["out"] = args.out
+    if args.distal_distance_max is not None:
+        CFG["distal_distance_max"] = args.distal_distance_max
     run(args.stage, CFG)
