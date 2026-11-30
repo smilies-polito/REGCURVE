@@ -73,10 +73,11 @@ def sig(u, c, s):
     return 1 / (1 + math.exp(-(u - c) / s))
 
 
+TITLE_X = (27.54, 86.34, 176.62, 271.42, 380.95)      # titles centred over their panels
+
+
 def header(k, letter, title):
-    x = PANELS[k][0] + (2 if k == 0 else 5)
-    text(x, 7.5, letter, size=8, weight="bold")
-    text(x + 8, 7.5, title, size=7, weight="bold")
+    text(TITLE_X[k], 7.5, f"{letter}. {title}", size=7, weight="bold")
 
 
 def centre(k):
@@ -103,8 +104,11 @@ add(f'<svg xmlns="http://www.w3.org/2000/svg" width="{W / 72:.3f}in" height="{H 
     f'viewBox="0 0 {W:g} {H:g}" font-family="{FONT}">')
 add('<defs><marker id="ah" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="4" markerHeight="4" orient="auto">'
     f'<path d="M0,0 L6,3 L0,6 z" fill="{INK}"/></marker>'
-    '<marker id="ahb" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="5" markerHeight="5" orient="auto">'
-    f'<path d="M0,0 L6,3 L0,6 z" fill="{INK}"/></marker></defs>')
+    '<marker id="ahb" style="overflow:visible" refX="0" refY="0" orient="auto-start-reverse" '
+    'markerWidth="0.9" markerHeight="0.9" viewBox="0 0 1 1" preserveAspectRatio="xMidYMid">'
+    '<path transform="scale(0.7)" d="m -0.21114562,-4.1055728 6.42229122,3.21114561 a 1,1 90 0 1 0,1.78885438 '
+    'L -0.21114562,4.1055728 A 1.236068,1.236068 31.717474 0 1 -2,3 v -6 a 1.236068,1.236068 148.28253 0 1 '
+    '1.78885438,-1.1055728 z" style="fill:context-stroke;fill-rule:evenodd;stroke:none"/></marker></defs>')
 rect(0, 0, W, H, fill="white")
 for xs in [p[1] for p in PANELS[:-1]]:
     line(xs, 14, xs, H - 4, stroke=LIGHT, w=0.5)
@@ -229,17 +233,21 @@ curves = {"D": lambda u: sig(u, 0.32, 0.07), "P": lambda u: 0.1 + 0.8 * u, "E": 
 o = (cx - 24, 50)
 ex, ey, ed = (46, 0), (0, -32), (18, -13)
 for (dx, dy), m in [(ex, "E"), (ey, "P"), (ed, "D")]:
-    line(o[0], o[1], o[0] + dx, o[1] + dy, stroke=MC[m], w=0.6, marker="ah")
+    line(o[0], o[1], o[0] + dx, o[1] + dy, stroke="#000000", w=0.6, marker="ah")
     text(o[0] + dx + (2 if dx else -2), o[1] + dy + (2.5 if dy > -20 else 4), f"*z*^{{{m}}}", size=6,
-         fill=MC[m], anchor=("start" if dx else "end"))
+         fill="#000000", anchor=("start" if dx else "end"))
 pts = []
 for i in range(61):
     u = i / 60
     a, b, c = curves["E"](u), curves["P"](u), curves["D"](u)
     pts.append((o[0] + 0.62 * (a * ex[0] + c * ed[0]), o[1] + 0.62 * (b * ey[1] + c * ed[1])))
 circle(*pts[0], 1.3, fill=INK)
-path(pts, stroke=INK, w=1.2, marker="ahb")
-text(pts[-1][0] - 2, pts[-1][1] - 4.5, "*γ*(*u*)", size=6, anchor="middle")
+# the portrait curve as finished by hand for the paper (shortened end and smoothed last segment, so
+# that the rounded arrowhead closes it); pts above follow the same curve and place its labels
+PORTRAIT_D = "m 285.11,47.93 0.03,-0.28 0.04,-0.3 0.05,-0.29 0.06,-0.31 0.08,-0.32 0.09,-0.33 0.12,-0.35 0.15,-0.37 0.17,-0.4 0.22,-0.42 0.27,-0.46 0.31,-0.49 0.38,-0.53 0.43,-0.58 0.49,-0.62 0.55,-0.66 0.61,-0.7 0.63,-0.72 0.67,-0.74 0.66,-0.75 0.66,-0.73 0.62,-0.71 0.58,-0.68 0.53,-0.63 0.47,-0.6 0.43,-0.55 0.37,-0.51 0.34,-0.47 0.3,-0.43 0.29,-0.41 0.3,-0.38 0.31,-0.35 0.36,-0.34 0.43,-0.33 0.54,-0.31 0.68,-0.3 0.88,-0.3 1.11,-0.29 1.38,-0.28 1.68,-0.28 1.97,-0.28 2.21,-0.27 2.35,-0.27 2.37,-0.27 2.27,-0.27 2.06,-0.27 1.79,-0.27 c 0.89949,-0.131744 1.78437,-0.32906 2.67,-0.53"
+add(f'<path d="{PORTRAIT_D}" fill="none" stroke="{INK}" stroke-width="1.2" stroke-linejoin="round" '
+    'stroke-linecap="round" marker-end="url(#ahb)"/>')
+text(pts[-1][0] - 2, pts[-1][1] - 4.5, "γ(u)", size=6, anchor="middle", weight="bold")
 # one curve: u*, half-change point, width (10-90%), return
 tx0, tx1, ty0, ty1 = cx - 36, cx + 34, 58, 90
 sx = lambda u: tx0 + 1 + u * (tx1 - tx0 - 5)
@@ -269,7 +277,7 @@ line(sx(ustar), sy(g(ustar)), sx(1.0) + 3, sy(g(ustar)), stroke=GREY, w=0.4, das
 line(sx(1.0) + 2, sy(g(ustar)), sx(1.0) + 2, sy(g(1)), w=0.6, marker="ah")
 text(sx(1.0) + 3, sy(g(1)) + 8, "return", size=5.5, anchor="end")
 # two curves: the lag between chromatin and expression
-lx0, lx1, ly0, ly1 = cx - 36, cx + 34, 98, 122
+lx0, lx1, ly0, ly1 = cx - 36, cx + 34, 99.5, 123.5
 lsx = lambda u: lx0 + 1 + u * (lx1 - lx0 - 5)
 lsy = lambda v: ly1 - 1.5 - v * (ly1 - ly0 - 3)
 line(lx0, ly1, lx1, ly1, w=0.5, marker="ah")
@@ -319,7 +327,7 @@ for k, sh in enumerate(shapes):
     text(gx + bw / 2, byy + bh2 + 6.5, f"c{k + 1}", size=5.5, anchor="middle", fill=GREY)
 # contribution of chromatin: the same genes partitioned from E alone and from E+P+D
 # (dot colour = E cluster; outlines = clusters of each representation)
-CA, CB = "#7b5ea7", "#3a9e8f"
+CA, CB = "#a75e97", "#3a8f9e"
 
 
 def group(cx_, cy_, rx_, ry_, cols):
@@ -334,14 +342,14 @@ def group(cx_, cy_, rx_, ry_, cols):
 
 
 lx, rx = cx - 23, cx + 21
-text(lx, 88, "E", size=6.5, fill=E, anchor="middle", weight="bold")
-text(rx, 88, "E+P+D", size=6.5, anchor="middle", weight="bold")
-group(lx, 101, 15, 8.5, [CA] * 8)
-group(lx, 123, 15, 8.5, [CB] * 6)
-group(rx, 98, 17, 6, [CA] * 5 + [CB])
-group(rx, 113, 17, 6, [CA] * 3 + [CB])
-group(rx, 128, 17, 6, [CB] * 4)
-line(lx + 17, 112, rx - 19, 112, w=0.6, marker="ah")
+text(lx, 89.5, "E", size=6.5, fill="#000000", anchor="middle")
+text(rx, 89.5, "E+P+D", size=6.5, anchor="middle")
+group(lx, 102.5, 15, 8.5, [CA] * 8)
+group(lx, 124.5, 15, 8.5, [CB] * 6)
+group(rx, 99.5, 17, 6, [CA] * 5 + [CB])
+group(rx, 114.5, 17, 6, [CA] * 3 + [CB])
+group(rx, 129.5, 17, 6, [CB] * 4)
+line(lx + 15.5, 113.5, rx - 20.5, 113.5, w=0.6, marker="ah")
 
 add("</svg>")
 open(sys.argv[1], "w").write("\n".join(out))
