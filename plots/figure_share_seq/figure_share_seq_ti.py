@@ -467,6 +467,9 @@ def panel_concordance(ax, hs, irs):
     ax.set_title(f"{len(shared):,} shared genes, Cohen's $\\kappa$ = {kappa:.2f}", fontsize=LAB - 1.5, pad=2)
 
 
+LINEAGE_MARKERS = ("Foxn1", "Wnt3", "Hr", "Krt35", "Krt28", "Lef1", "Trps1", "Gata3", "Cux1")
+
+
 def panel_lineage_markers(ax, sets):
     """h: known hair-shaft and IRS markers along each lineage: fitted expression curve (min-max scaled) and the
     cluster the gene is assigned to (cluster, dominant axis and direction); '-': gene not selected along the

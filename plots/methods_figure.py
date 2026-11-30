@@ -186,6 +186,7 @@ px0, px1, py0, py1 = cx - 37, cx + 38, 16, 84
 axes(px0, py0, px1, py1, xl="u", yl="y")
 f = lambda u: 0.1 + 0.75 * sig(u, 0.6, 0.1)
 X = lambda u: px0 + 2 + u * (px1 - px0 - 8)
+DOT, BASIS, FIT = "#555555", "#9a9a9a", "#000000"     # panel c: data, B-spline basis, fit and test
 Y = lambda v: py1 - 2 - v * (py1 - py0 - 6)
 ys = []
 for _ in range(60):
@@ -193,7 +194,7 @@ for _ in range(60):
     y = min(1.0, max(0.0, f(u) + rng.gauss(0, 0.1)))
     wgt = 0.3 + 0.7 * rng.random()
     ys.append((y, wgt))
-    circle(X(u), Y(y), 0.5 + 0.9 * wgt, fill=E, opacity=0.25)
+    circle(X(u), Y(y), 0.5 + 0.9 * wgt, fill=DOT, opacity=0.25)
 # weighted cubic B-splines (thin) whose sum is the fitted curve (bold)
 nb = 10
 h = 1 / (nb - 3)
@@ -202,13 +203,13 @@ beta = [f(min(1, max(0, c))) for c in cs]
 for c, b in zip(cs, beta):
     pts = [(X(u), Y(b * bspline((u - c) / h))) for u in (i / 120 for i in range(121)) if abs(u - c) < 2 * h]
     if len(pts) > 1:
-        path(pts, stroke=E, w=0.45, opacity=0.75)
+        path(pts, stroke=BASIS, w=0.45, opacity=0.75)
 mu = sum(y * w for y, w in ys) / sum(w for _, w in ys)
 line(X(0), Y(mu), X(1), Y(mu), stroke=GREY, w=0.9, dash="2.2,1.6")
 text(X(1) + 1, Y(mu) + 2, "*μ*", size=6.5, fill=GREY)
 path([(X(i / 60), Y(sum(b * bspline((i / 60 - c) / h) for c, b in zip(cs, beta)))) for i in range(61)],
-     stroke=E, w=1.6)
-text(X(1) + 1, Y(f(1)) + 1, "*f*", size=6.5, fill=E)
+     stroke=FIT, w=1.6)
+text(X(1) + 1, Y(f(1)) + 1, "*f*", size=6.5, fill=FIT)
 # gene selection: observed F against its permutation null
 hx0, hx1, hy0, hy1 = cx - 34, cx + 36, 96, 122
 line(hx0, hy1, hx1, hy1, w=0.5, marker="ah")
@@ -216,10 +217,10 @@ for i in range(14):
     hb = math.exp(-((i - 3.0) ** 2) / 6.0) * (hy1 - hy0 - 6)
     rect(hx0 + 2 + i * 3.2, hy1 - hb, 2.8, hb, fill="#bdbdbd")
 xf = hx1 - 9
-line(xf, hy0 + 2, xf, hy1, stroke=E, w=1.3)
-text(xf, hy0, "*F*", size=6.5, anchor="middle", fill=E)
+line(xf, hy0 + 2, xf, hy1, stroke=FIT, w=1.3)
+text(xf, hy0, "*F*", size=6.5, anchor="middle", fill=FIT)
 text(hx0 + 13, hy1 + 7, "permutations", size=5.5, anchor="middle", fill=GREY)
-text(xf, hy1 + 7, "q < 0.05", size=5.5, anchor="middle", fill=E)
+text(xf, hy1 + 7, "q < 0.05", size=5.5, anchor="middle", fill=FIT)
 
 # ---------------- d  Portrait and timing ----------------
 header(3, "d", "Portrait and timing")
