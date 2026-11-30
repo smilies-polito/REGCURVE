@@ -1,5 +1,5 @@
 """
-S5 -- distances between the portraits of one portrait run.
+Distances between the portraits of one portrait run.
 
     l2        sqrt( mean over the u-grid of |x_i(u) - x_j(u)|^2 ): keeps timing; Euclidean, so Ward
               and PCA apply. On portraits centred on their mean and scaled to unit RMS it equals
@@ -7,7 +7,7 @@ S5 -- distances between the portraits of one portrait run.
     elastic   square-root velocity + optimal warp (fdasrsf DP); ignores translation and
               reparameterization (pace along the lineage); a metric
     dtw       dynamic time warping on positions (tslearn), Sakoe-Chiba band; ignores pace but its
-              warps may stall; NOT a metric
+              warps may stall. 
     frechet   discrete Frechet on positions (numba); ignores pace; decided by the worst point
 
 Normalization is done by portraits.py and recorded in each portrait file. A distance that ignores
@@ -50,8 +50,6 @@ TABLE = "distances.tsv"
 TABLE_COLUMNS = ["code", "set", "dataset", "tool", "dim", "n_genes", "seconds", "median_distance",
                  "timestamp"]
 
-
-# ==================================================================== distances
 class PortraitDistance(ABC):
     name: str = "distance"
     invariances: frozenset = frozenset()
@@ -245,8 +243,6 @@ def check_normalization(distance: str, norm: dict, force: bool = False) -> list:
         warnings.warn(n)
     return notes
 
-
-# ============================================================================= run
 @dataclass
 class DistanceConfig:
     distance: str = "l2"
@@ -333,7 +329,7 @@ def run(dataset: str, tool: str, output: str, given: dict, lineages=None, n_jobs
 
 if __name__ == "__main__":
     d = DistanceConfig()
-    p = argparse.ArgumentParser(description="S5 distances between portraits")
+    p = argparse.ArgumentParser(description="distances between portraits")
     runs.add_common_args(p, "portrait_run")
     p.add_argument("--distance", default=d.distance, choices=list(DISTANCES))
     p.add_argument("--n-points", type=int, default=d.n_points,

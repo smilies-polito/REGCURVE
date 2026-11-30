@@ -10,7 +10,7 @@ import scanpy as sc
 
 try:
     from . import ti_utils as tu
-except ImportError:              # run as a script: python preprocessing/ti_cellrank.py
+except ImportError:              
     import ti_utils as tu
 
 CELLRANK_DEFAULTS = dict(
@@ -148,7 +148,7 @@ def run(cfg: dict) -> None:
 
     Returns
     -------
-    Nothing. Writes the S1 outputs ``pseudotime_cellrank.csv``,
+    Nothing. Writes the trajectory-inference outputs ``pseudotime_cellrank.csv``,
     ``membership_cellrank.csv``, ``states_cellrank.csv`` (cells of the
     initial, intermediate and terminal macrostates) and
     ``ti_cellrank.json`` (parameters, provenance, macrostate table), and the

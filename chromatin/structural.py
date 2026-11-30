@@ -69,7 +69,7 @@ TABLE_COLUMNS = (["code", "set", "dataset", "tool", "representation", "n_genes",
 
 @dataclass
 class StructureConfig:
-    n_perm: int = 1000         # smallest two-sided p = 1 / (1 + n_perm)
+    n_perm: int = 1000         
     n_boot: int = 20
     frac: float = 0.8
     seed: int = 0
@@ -94,12 +94,9 @@ def clustering_config(clu_dir: str) -> cl.ClusteringConfig:
                                kmedoids_n_init=int(c["n_init"]), min_cluster_size=int(c["min_cluster_size"]),
                                seed=int(c["seed"]))
 
-
-# ============================================================== representations
 def curve_representation(Z, modalities, axes, scale: str) -> np.ndarray:
     """Unit-size portraits on `axes` (G, P, len(axes))."""
     return scale_to_unit(Z[:, :, [list(modalities).index(m) for m in axes]], scale)[0]
-
 
 def permute_chromatin(Z, modalities, axes, rng) -> np.ndarray:
     """Z with the non-E axes of `axes` moved to other genes (one permutation for all of them)."""
@@ -109,22 +106,17 @@ def permute_chromatin(Z, modalities, axes, rng) -> np.ndarray:
     out[:, :, idx] = Z[perm][:, :, idx]
     return out
 
-
 def l2(X) -> np.ndarray:
     return make_distance("l2").matrix(X)
 
-
-# ================================================================== statistics
 def silhouette(D, labels) -> float:
     n = len(np.unique(labels))
     return float(silhouette_score(D, labels, metric="precomputed")) if 1 < n < len(labels) else np.nan
-
 
 def compare(base_labels, labels) -> tuple[float, float]:
     """(homogeneity, completeness) of `labels` with respect to the E partition `base_labels`."""
     h, c, _ = homogeneity_completeness_v_measure(base_labels, labels)
     return float(h), float(c)
-
 
 def stability(D, labels, k: int, method, n_boot: int, frac: float, seed: int) -> tuple[float, float]:
     """Mean and SD of ARI between the full partition and partitions of random gene subsets (same k)."""
@@ -136,7 +128,6 @@ def stability(D, labels, k: int, method, n_boot: int, frac: float, seed: int) ->
         idx = np.sort(rng.choice(G, size=size, replace=False))
         out.append(adjusted_rand_score(labels[idx], method.labels(D[np.ix_(idx, idx)], k, seed=seed + b + 1)))
     return float(np.mean(out)), float(np.std(out))
-
 
 def two_sided(obs: float, null: np.ndarray) -> tuple[float, str, dict]:
     """Two-sided permutation p, direction and null summary (non-finite null values left out)."""
@@ -157,8 +148,6 @@ def null_iteration(Z, mods, axes, scale, base_labels, k, method, seed: int, i: i
     h, c = compare(base_labels, lab)
     return dict(iteration=i, homogeneity=h, completeness=c, silhouette=silhouette(D, lab))
 
-
-# ==================================================================== analysis
 def analyse_set(Z, modalities, scale, ccfg: cl.ClusteringConfig, cfg: StructureConfig, n_jobs: int = 1):
     """Rows of the statistics table, contingency rows, null rows and labels of one set.
     Z: (G, P, M) centred noise-scaled curves of the analysed genes (E in the portrait)."""
@@ -208,8 +197,6 @@ def analyse_set(Z, modalities, scale, ccfg: cl.ClusteringConfig, cfg: StructureC
                          n_perm=int(cfg.n_perm), **row, **tests))
     return rows, cont, pd.concat(nulls, ignore_index=True), pd.DataFrame(labels)
 
-
-# ========================================================================== run
 def run(dataset: str, tool: str, output: str, given: dict, lineages=None, n_jobs: int = 1, **cfg) -> dict:
     config = StructureConfig(**cfg)
     chain = runs.resolve_chain(output, dataset, "cluster_run", given)

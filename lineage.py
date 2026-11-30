@@ -29,14 +29,6 @@ REASON_SEP = "; "
 CONFIG = "config.json"
 
 
-# ----------------------------------------------------------------- run folders
-# Every stage writes into a folder named after its own settings (all settings that change the
-# result, defaults included, as `key` + value joined by `_`), nested under the run it read:
-#   <output>/<dataset>/lineage_domain/<domain run>/
-#   <output>/<dataset>/lineage_fit/<domain run>/<engine>/<fit run>/      (lineage_fit*.py)
-#   <output>/<dataset>/gene_labels/<domain run>/<engine>/<fit run>/<label run>/
-# Each script names its own folder; the helpers below are the pieces they share.
-
 def fmt(v) -> str:
     """Shortest exact text of a setting in a run name; an unset value is `-none`."""
     if v is None or (isinstance(v, float) and math.isnan(v)):
@@ -176,7 +168,7 @@ class LineageDomain:
     @classmethod
     def all(cls, mdata, tau=None, pseudotime_key="pseudotime", 
             membership_key = "membership", verbose=True, **kw) -> dict[str, "LineageDomain"]:
-        """S2 for every lineage of uns['lineages']; inadequate lineages are warned about, not dropped.
+        """Lineage domains for every lineage of uns['lineages']; inadequate lineages are warned about, not dropped.
         Params:
         mdata: MuData object storins modalities and results from TI
         tau: ordering if provided
@@ -197,7 +189,7 @@ class LineageDomain:
             out[name] = dom
             m = dom.metrics
             if verbose:
-                print(f"[S2] {name}: cells {m['n_cells']}, n_eff {m['n_eff']:.0f}, "
+                print(f"[domain] {name}: cells {m['n_cells']}, n_eff {m['n_eff']:.0f}, "
                       f"retained {m['retained_mass']:.3f}"
                       + ("" if dom.adequate else f"  INADEQUATE: {'; '.join(m['reasons'])}"))
             if not dom.adequate:
@@ -270,7 +262,7 @@ def update_table(path, rows: pd.DataFrame, dataset: str, tool: str,
 
     Existing rows are read as text and written back unchanged. The file is never appended to,
     so the header can only appear on the first line. Written to a temporary file then renamed.
-    `columns` is the leading column order (S2's TABLE_COLUMNS by default; S3 passes its own).
+    `columns` is the leading column order (TABLE_COLUMNS by default; the fit passes its own).
     """
     if os.path.exists(path):
         old = pd.read_csv(path, sep="\t", dtype=str, keep_default_na=False)
@@ -287,7 +279,7 @@ def update_table(path, rows: pd.DataFrame, dataset: str, tool: str,
 
 
 def run(dataset: str, tool: str, output: str = OUTPUT, **params) -> dict:
-    """S2 for every lineage of output/<dataset>/greta_input_<tool>.h5mu (read only).
+    """Lineage domains for every lineage of output/<dataset>/greta_input_<tool>.h5mu (read only).
 
     Writes output/<dataset>/lineage_domain/<domain run>/<code>.h5ad per lineage, config.json and
     the run's domain.tsv; the domain run is named after the parameters (run_name).
@@ -317,17 +309,17 @@ def run(dataset: str, tool: str, output: str = OUTPUT, **params) -> dict:
         path = os.path.join(out_dir, f"{codes[name]}.h5ad")
         d.write(path, mdata.obs_names, codes[name], dataset, tool, timestamp)
         written[codes[name]] = path
-        print(f"[S2] wrote {path}")
+        print(f"[domain] wrote {path}")
     table = os.path.join(out_dir, TABLE)
     update_table(table, table_rows(domains, codes, dataset, tool, timestamp), dataset, tool)
-    print(f"[S2] updated {table} ({len(domains)} rows for {dataset}/{tool})")
+    print(f"[domain] updated {table} ({len(domains)} rows for {dataset}/{tool})")
     return written
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--dataset", type=str, required=True,
-                        help="dataset folder under output/ (e.g. share_seq, 10x_genomics)")
+                        help="dataset folder under output/ (e.g. share_seq)")
     parser.add_argument("--tool", type=str, required=True, choices=TOOLS,
                         help="trajectory-inference tool whose MuData is read")
     parser.add_argument("--alpha", type=float, default=DEFAULT_PARAMS["alpha"],

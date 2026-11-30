@@ -1,4 +1,4 @@
-"""S3a Lineage Fit with mgcv-rust as the smoother: same model as lineage_fit.py, other engine.
+"""Lineage fit with mgcv-rust as the smoother: same model as lineage_fit.py, other engine.
 
 Model (identical to lineage_fit.py)
     y_c = f(u_c) + e_c, weights w_c = w~_c * N, f a cubic B-spline with K basis functions on
@@ -38,6 +38,8 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 from scipy import sparse
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # greta/
 
 import utils
 from lineage import OUTPUT, TOOLS, LineageDomain, fmt, resolve_domain_run, write_config
@@ -86,7 +88,6 @@ def engine_version() -> str:
         return "unknown"
 
 
-# ------------------------------------------------------------------------- one gene
 class _Design:
     """Per-lineage inputs shared by every fit: padded x and w, and the coefficient map grid."""
 
@@ -179,7 +180,6 @@ def _fit_block(Yb, design: _Design, perms, method):
     return out
 
 
-# ----------------------------------------------------------------------- modality
 def _blocks(Yl, chunk):
     Yc = Yl.tocsc() if sparse.issparse(Yl) else np.asarray(Yl)
     for s in range(0, Yc.shape[1], chunk):
@@ -268,7 +268,6 @@ def write_fit(fit: LineageFit, path: str, diag: dict) -> None:
     a.write_h5ad(path, compression="gzip")
 
 
-# ---------------------------------------------------------------------------- run
 def run(dataset: str, tool: str, output: str = OUTPUT, domain_run: str | None = None,
         **cfg) -> dict:
     """lineage_fit.run with the mgcv-rust engine; writes to lineage_fit/<domain run>/mgcv/."""
@@ -318,12 +317,12 @@ def run(dataset: str, tool: str, output: str = OUTPUT, domain_run: str | None = 
         r = dom.rows
         meta = dict(dataset=dataset, tool=tool, s2_timestamp=ids["timestamp"])
         if not dom.adequate:
-            reasons = ["S2 inadequate: " + "; ".join(dom.metrics["reasons"])]
+            reasons = ["lineage domain inadequate: " + "; ".join(dom.metrics["reasons"])]
             tie = dict(max_tie_fraction=utils.max_tie_fraction(dom.u[r], dom.weights[r]))
             rows[code] = _row(code, dataset, tool, dom.lineage, "skipped", reasons, r.size, K,
                               config, ids["timestamp"], timestamp, tie)
             remove(path)
-            print(f"[S3a/mgcv] {dom.lineage}: skipped ({reasons[0]})")
+            print(f"[fit/mgcv] {dom.lineage}: skipped ({reasons[0]})")
             continue
         try:
             fit, diag = fit_lineage(mats, genes, dom, N, has_link, code, config, meta, timestamp)
@@ -331,14 +330,14 @@ def run(dataset: str, tool: str, output: str = OUTPUT, domain_run: str | None = 
             rows[code] = _row(code, dataset, tool, dom.lineage, "skipped", [e.reason], r.size, K,
                               config, ids["timestamp"], timestamp, e.info)
             remove(path)
-            print(f"[S3a/mgcv] {dom.lineage}: skipped ({e.reason})")
+            print(f"[fit/mgcv] {dom.lineage}: skipped ({e.reason})")
             continue
         write_fit(fit, path, diag)
         rows[code] = _row(code, dataset, tool, dom.lineage, "fitted", [], fit.n, K, config,
                           ids["timestamp"], timestamp, fit.support)
         nc = "/".join(str(diag[m][1]) for m in MODALITIES)
         nf = "/".join(str(diag[m][0]) for m in MODALITIES)
-        print(f"[S3a/mgcv] {dom.lineage}: K {K}, n {fit.n}, {len(genes)} genes, REML not "
+        print(f"[fit/mgcv] {dom.lineage}: K {K}, n {fit.n}, {len(genes)} genes, REML not "
               f"converged E/P/D {nc}, failed fits {nf}; wrote {path}")
 
     write_table(os.path.join(out_dir, TABLE), pd.DataFrame(list(rows.values())), dataset, tool,
@@ -347,7 +346,7 @@ def run(dataset: str, tool: str, output: str = OUTPUT, domain_run: str | None = 
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description="S3a Lineage Fit, mgcv-rust engine")
+    p = argparse.ArgumentParser(description="lineage fit, mgcv-rust engine")
     d = MgcvFitConfig()
     p.add_argument("--dataset", type=str, required=True)
     p.add_argument("--tool", type=str, required=True, choices=TOOLS)

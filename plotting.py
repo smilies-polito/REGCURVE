@@ -1,5 +1,5 @@
 """
-Figures of evaluation.py (design D13 of within-lineage-clustering). Every function returns a matplotlib Figure; `save` writes it as PNG and PDF.
+Figures of evaluation.py . Every function returns a matplotlib Figure; `save` writes it as PNG and PDF.
 
     cluster_palette        one colour per cluster, shared by all figures of a set
     plot_k_selection       silhouette against the swept parameter, chosen value marked
@@ -28,8 +28,6 @@ MAX_HEATMAP_GENES = 1500        # larger matrices are subsampled evenly along th
 MAX_MEMBERS_3D = 40             # member curves drawn per cluster panel
 DPI = 200
 
-
-# ======================================================================= shared
 def cluster_palette(clusters) -> dict:
     """{cluster: hex colour}: tab10 up to 10 clusters, tab20 up to 20, then evenly spaced hues."""
     clusters = list(clusters)
@@ -64,8 +62,6 @@ def _grid(n: int, ncols: int = 4) -> tuple[int, int]:
 def _clusters(labels) -> list:
     return sorted(np.unique(np.asarray(labels)).tolist())
 
-
-# ================================================================== k selection
 def plot_k_selection(scores: pd.DataFrame, param, param_name: str, title: str = ""):
     """Silhouette against the parameter; open markers fail min_cluster_size; chosen value marked."""
     s = scores.sort_values(param_name)
@@ -96,7 +92,6 @@ def plot_k_selection(scores: pd.DataFrame, param, param_name: str, title: str = 
     return fig
 
 
-# =============================================================== distance heatmap
 def plot_distance_heatmap(D, labels, pal: dict, Z=None, title: str = ""):
     """D ordered by the dendrogram leaves when Z is given, otherwise by cluster; cluster colour bar."""
     from scipy.cluster.hierarchy import leaves_list
@@ -141,7 +136,6 @@ def plot_distance_heatmap(D, labels, pal: dict, Z=None, title: str = ""):
     return fig
 
 
-# =================================================================== clusters 3D
 def plot_clusters_3d(X, genes, labels, medoids: dict, u, pal: dict, title: str = "", seed: int = 0):
     """X (G, P, 3) normalized portraits. One panel per cluster; members thin, medoid bold."""
     X = np.asarray(X, dtype=np.float64)
@@ -180,7 +174,6 @@ def plot_clusters_3d(X, genes, labels, medoids: dict, u, pal: dict, title: str =
     return fig
 
 
-# ================================================================ medoid views
 VIEWS_2D = (("E", "D"), ("D", "P"), ("E", "P"))      # (x, y): D vs E, P vs D, P vs E
 MAX_MEMBERS_VIEWS = 30
 
@@ -254,7 +247,6 @@ def plot_medoid_views(X, genes, labels, medoids: dict, pal: dict, modalities=AXI
     return fig
 
 
-# ======================================================================== timing
 def plot_timing(timing: pd.DataFrame, labels, pal: dict, modalities=AXIS_NAMES, title: str = "",
                 seed: int = 0, top_orders: int = 6):
     """Top: u_half of each modality per cluster (strip + median). Bottom: event orders per cluster."""
@@ -317,7 +309,6 @@ def plot_timing(timing: pd.DataFrame, labels, pal: dict, modalities=AXIS_NAMES, 
     return fig
 
 
-# ==================================================================== evaluation
 def plot_evaluation(stability_ari: float, stab_cl: pd.DataFrame, pal: dict, title: str = ""):
     """Left: mean ARI over the gene subsamples. Right: mean Jaccard per cluster over them."""
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(9.0, 3.4),
@@ -351,7 +342,6 @@ def plot_evaluation(stability_ari: float, stab_cl: pd.DataFrame, pal: dict, titl
     return fig
 
 
-# ================================================================ gene embedding
 def _mds(seed: int):
     """sklearn MDS on precomputed dissimilarities, whichever parameter names the version uses."""
     from sklearn.manifold import MDS

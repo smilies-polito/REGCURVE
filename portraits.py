@@ -1,5 +1,5 @@
 """
-S4 -- portraits: the curves that distances compare, built from one fit run and one label run.
+Portraits: the curves that distances compare, built from one fit run and one label run.
 
 For each lineage the fitted curves are rebuilt from the spline coefficients on n_grid points of
 u in [q_lo, q_hi], then normalized in four steps, every one a setting of the run:
@@ -130,7 +130,6 @@ def run_name(c: PortraitConfig) -> str:
             f"_split{fmt(bool(c.split))}")
 
 
-# ========================================================== normalization (shared)
 def centre_curves(C: np.ndarray, how: str) -> np.ndarray:
     """(G, P, M) curves minus their grid mean, their start point, or nothing."""
     if how == "mean":
@@ -159,7 +158,6 @@ def scale_to_unit(Z: np.ndarray, how: str, eps: float = 1e-12) -> tuple[np.ndarr
     return X, np.where(s > eps, s, 0.0)
 
 
-# ============================================================================ inputs
 def fitted_curves(fit: ad.AnnData, u: np.ndarray) -> np.ndarray:
     """(G, len(u), 3) curves from the clamped B-spline coefficients of a regcurve / mgcv fit."""
     meta = fit.uns["lineage_fit"]
@@ -188,7 +186,6 @@ LABEL_COLUMNS = (["screened", "q_screen", "p_screen", "category", "n_dynamic", "
                  + [f"{k}_{m}" for m in MODALITIES for k in ("detect", "state", "p", "mean")])
 
 
-# ============================================================================ build
 def build_lineage(fit: ad.AnnData, labels: ad.AnnData, cfg: PortraitConfig) -> dict:
     """Portrait sets of one lineage: {dim: dict(X, Z, F, obs, ...)} and report rows."""
     meta = fit.uns["lineage_fit"]
@@ -279,7 +276,6 @@ def load_set(path: str) -> dict:
                 modalities=mods)
 
 
-# ============================================================================== run
 def run(dataset: str, tool: str, output: str, given: dict, lineages=None, **cfg) -> dict:
     config = PortraitConfig(**cfg)
     chain = runs.resolve_chain(output, dataset, "label_run", given)

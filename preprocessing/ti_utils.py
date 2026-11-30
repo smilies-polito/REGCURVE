@@ -13,15 +13,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-# Known markers of the progenitor state each dataset's trajectory starts from,
-# used to score cells of the root cell type. Keys are the dataset names
-# accepted by ``ti_embed.py --dataset``.
 ROOT_MARKERS = {
-    # radial glia + cycling progenitors, E18 mouse cortex
-    "10x_genomics": ["Sox2", "Pax6", "Hes5", "Fabp7", "Slc1a3", "Mki67", "Top2a", "Ccnd2"],
-    # transit-amplifying cells of the hair follicle. Lef1, listed in the
-    # preprocessing TAC panel, is left out: on this data it peaks in Hair Shaft,
-    # not in the TACs (share_seq_notes.md, marker check).
     "share_seq": ["Shh", "Mki67", "Top2a", "Ccnd1"],
 }
 
@@ -104,7 +96,7 @@ def _json_default(x):
 def write_tool_outputs(tool: str, pseudotime: pd.Series, membership: pd.DataFrame,
                        states: pd.DataFrame, params: dict, cfg: dict) -> None:
     """
-    Write the S1 outputs of a trajectory-inference tool.
+    Write the outputs of a trajectory-inference tool.
 
     Parameters
     ----------

@@ -17,7 +17,7 @@ Per variant, tool, lineage and gene set (3d = enhancer link, 2d = none), from th
 Writes <out>/hyper_share_seq.tsv and <out>/figure_hyper_share_seq.svg/.pdf/.png (3d sets; columns =
 parameter, rows = statistic; colour = lineage, line style = TI tool; grey band = main setting).
 
-    python plot_code/hyper_figure.py --main <output>/share_seq --hyper <output>/hyper --out <output>/hyper/figures
+    python3 hyperparams_check/hyper_figure.py --main <output>/share_seq --hyper <output>/hyper --out <output>/hyper/figures
 """
 from __future__ import annotations
 
@@ -35,8 +35,6 @@ import pandas as pd  # noqa: E402
 from scipy.stats import spearmanr  # noqa: E402
 from sklearn.metrics import adjusted_rand_score  # noqa: E402
 
-import lineage_figure as lf  # noqa: E402
-
 plt.rcParams.update({"font.size": 6.5, "axes.spines.top": False, "axes.spines.right": False,
                      "axes.linewidth": 0.6, "svg.fonttype": "none", "pdf.fonttype": 42})
 DATASET = "share_seq"
@@ -48,12 +46,25 @@ LIN_COL = ("#4c72b0", "#c44e52", "#55a868")
 MARKERS = ("Wnt3", "Trps1")
 CHAIN = ("alpha0.1_K*_beta10_qlo0.01_qhi0.99/regcurve/perm10000*/alpha0.05_det*_pvgene_confirmnone")
 LABELS = "gene_labels/" + CHAIN
-EVAL = "evaluation/" + CHAIN + "/*centremean*/l2/kmedoids*/boot*"
+EVAL = "evaluation/" + CHAIN + "/*centremean*/l2/kmedoids*/boot*_ampw_*"   
 FAMILIES = (("K", "basis functions $K$", 20), ("det", "detection threshold", 0.05),
             ("dist", "distal range (kb)", 250))
 PANELS = (("n_screened", "screened genes"), ("n_genes", "genes in the 3D set"), ("k", "clusters $k$"),
           ("silhouette", "silhouette"), ("ari", "ARI with the main clusters"),
           ("frac_D_first", "fraction D before E"))
+NICE = {"share_seq": {"Hair_Shaft_cuticle.cortex": "Hair Shaft", "TAC_2": "TAC-2 (IRS)"}}
+DOMAIN = "lineage_domain/alpha0.1_K20_beta10_qlo0.01_qhi0.99/domain.tsv"
+
+
+def lineages(root: str, dataset: str, tool: str) -> list:
+    """(lineage code, display name) of every adequate lineage of the tool, from the lineage-domain table."""
+    d = pd.read_csv(os.path.join(root, DOMAIN), sep="\t")
+    d = d[(d.tool == tool) & d.adequate.astype(str).str.lower().eq("true")]
+    out = []
+    for code, name in zip(d.code, d.lineage):
+        lin = code[len(f"{dataset}-{tool}-"):]
+        out.append((lin, NICE.get(dataset, {}).get(lin, name)))
+    return sorted(out, key=lambda x: x[1])
 
 
 def one(root, pattern):
@@ -109,7 +120,7 @@ def compare(var, main):
 def table(main_root, hyper_root):
     main = load(main_root)
     rows = []
-    for key, m in main.items():                                  # the main analysis, once per family
+    for key, m in main.items():                                  
         for fam, _, base in FAMILIES:
             rows.append(dict(variant="main", family=fam, value=base, tool=key[0], lineage=key[1], dim=key[2],
                              **compare(m, m)))
@@ -183,7 +194,7 @@ def main(argv=None):
     print("saved", os.path.join(a.out, f"hyper_{DATASET}.tsv"))
     names = {}
     for tool in TOOLS:
-        names.update(dict(lf.lineages(a.main, DATASET, tool)))
+        names.update(dict(lineages(a.main, DATASET, tool)))
     figure(tab, names, a.out)
 
 

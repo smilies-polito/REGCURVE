@@ -22,7 +22,7 @@ import pandas as pd
 
 from chromatin.structural import STAGE, TESTED
 
-DATASETS = ("share_seq", "10x_genomics")
+DATASETS = ("share_seq",)
 TOOLS = ("cellrank", "palantir")
 
 

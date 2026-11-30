@@ -8,15 +8,13 @@ import pandas as pd
 
 try:
     from . import ti_utils as tu
-except ImportError:              # run as a script: python preprocessing/ti_palantir.py
+except ImportError:
     import ti_utils as tu
 
 PALANTIR_DEFAULTS = dict(
     dm_components=10,
     knn=30,
     n_waypoints=500,
-    # joblib's loky backend calls os.sysconf('SC_SEM_NSEMS_MAX'), which some
-    # sandboxes block; set to 1 there.
     palantir_n_jobs=-1,
     seed=42,
 )
@@ -39,7 +37,7 @@ def run(cfg: dict) -> None:
 
     Returns
     -------
-    Nothing. Writes the S1 outputs ``pseudotime_palantir.csv``,
+    Nothing. Writes the trajectory-inference outputs ``pseudotime_palantir.csv``,
     ``membership_palantir.csv``, ``states_palantir.csv`` (initial state = the
     root cell; terminal states = the cells Palantir detected; Palantir has no
     intermediate states) and ``ti_palantir.json``, and the figures
@@ -57,7 +55,6 @@ def run(cfg: dict) -> None:
     root = root_info["root"]
     ct = rna.obs[key].astype(str)
 
-    # plotting / summary settings derived from the data, not from a dataset preset
     pcfg = dict(cfg, celltype_order=tu.celltype_order_from_data(rna, key),
                 progenitor_celltypes=(root_info.get("root_celltype", ct.loc[root]),))
 
@@ -83,7 +80,6 @@ def run(cfg: dict) -> None:
         raise RuntimeError("Palantir detected no terminal state from this root: no waypoint "
                            "passed its stationary-distribution cutoff, so there are no lineages")
 
-    # columns are the terminal cells' barcodes; name each by its annotated cell type
     term_cells = [str(b) for b in membership.columns]
     labels = tu.label_states({b: [b] for b in term_cells}, ct)
     terminals = pd.Series({b: labels[b] for b in term_cells}, name="lineage")

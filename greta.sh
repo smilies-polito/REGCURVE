@@ -11,26 +11,28 @@
 #     /home/lmartini/alessia/greta/        code, container/, output/, logs/
 #
 # Usage (from anywhere; each step submits its own Slurm jobs and prints their ids):
-#     ./greta.sh <step> [dataset ...]       datasets: share_seq 10x_genomics (default: both)
+#     ./greta.sh <step> [dataset ...]       datasets: share_seq (default)
 #
 # Steps, in pipeline order (each reads the outputs of the previous ones):
 #     preprocess   RNA/ATAC preprocessing of each dataset                       preprocessing.<dataset>
 #     ti           embedding, Palantir, CellRank, GRETA input MuData            preprocessing.ti_* / build_mudata
 #     domain       lineage domains: baseline + robustness settings (K, alpha)   lineage
 #     fit          main fit, B = 10000, and its gene labels (binned and gene)   lineage_fit, gene_labels
-#     sweep        robustness sweep of the fit around the baseline (B = 1000):  lineage_fit, gene_labels
+#     sweep        robustness sweep of the fit around the baseline (B = 1000);  lineage_fit, gene_labels
+#                  not reported in the paper; two of its fits are the engines' reference (see SWEEP)
 #                  B x seed, K, penalty order, n_lambda, domain alpha
-#     engines      share_seq/CellRank fit with pyGAM (B = 20) and mgcv          pygam_fit, test.compare_pygam,
-#                  (B = 20, 1000), compared with regcurve (needs sweep)         lineage_fit_mgcv (rust.sif)
+#     engines      share_seq/CellRank fit with pyGAM (B = 20) and mgcv          other_tests.pygam_fit, .compare_pygam,
+#                  (B = 20, 1000), compared with regcurve (needs sweep)         other_tests.lineage_fit_mgcv (rust.sif)
+#                  engine comparison, not reported in the paper (see step_engines)
 #     downstream   portraits, distances, clustering, evaluation, sensitivity    portraits ... clustering_sensitivity
 #                  arms: l2 + Ward, l2 + k-medoids (main), elastic + average
 #     chromatin    contribution of chromatin (B = 1000), then BH over the run   chromatin.structural(_bh)
-#     check        synthetic checks of the chromatin analysis                   chromatin.check_structural
-#     figures      figures per dataset (TI comparison, clusters, orders, chromatin) plot_code/*
+#     figures      paper figures 1-3 and the share of straight fits (share_seq)  plots/*
 #     hyper        share_seq only: hyperparameter exploration, one job per variant   preprocessing.share_seq (gagam),
 #                  (HYPER: K, detection, distal range); each variant in its own       build_mudata, lineage ...
 #                  root output/hyper/<variant>, main chain with k-medoids, B = 10000  evaluation
-#     hyper_figures  comparison of every variant with the main analysis              plot_code/hyper_figure.py
+#     ti_figure    share_seq CellRank TI overview (fate map, pseudotime per cell type, marker scores)  plots/figure_share_seq/figure_share_seq_ti.py
+#     hyper_figures  comparison of every variant with the main analysis              hyperparams_check/hyper_figure.py
 #     all          preprocess ... figures in order (not hyper), each waiting for the previous one (afterok)
 #
 # Environment: N_PERM_CHROMATIN (default 1000), PROJECT, CONTAINER.
@@ -56,9 +58,29 @@ PORTRAIT_ELASTIC=genesscreened_flattenfalse_axissigma_centrenone_scalearclength_
 CLUSTER_KMED=kmedoids_k2-15_init5_min10_seed0
 CHAIN_L2=$DOMAIN/$FIT_MAIN/$LABEL/$PORTRAIT_L2/l2/$CLUSTER_KMED
 
-# lineage domain settings: "alpha K"; the first is the baseline
+# lineage domain settings: "alpha K"; the first is the baseline (the paper's domain). The others
+# (K = 10, 15, 25, 30; alpha = 0.05, 0.2) exist only for the sweep fits that change K or alpha.
 DOMAINS="0.1:20 0.1:10 0.1:15 0.1:25 0.1:30 0.05:20 0.2:20"
-# sweep fits: "domain_alpha K n_perm seed penalty_order n_lambda" (the baseline fit is 0.1 20 1000 0 2 60)
+# ----------------------------------------------------------------------------- robustness sweep
+# Not reported in the paper. Each entry is one fit (lineage_fit + gene_labels, both TI tools),
+# changing one setting of the main fit (0.1:20:10000:0:2:60, step "fit") at a time:
+#     domain_alpha : K : n_perm (B) : seed : penalty_order : n_lambda
+# Fields:
+#     domain_alpha   membership threshold of the lineage domain (needs the matching DOMAINS entry)
+#     K              number of cubic B-spline basis functions
+#     n_perm         permutations B of the F-test (main fit: 10000; sweep: 1000 unless varied)
+#     seed           seed of the permutations
+#     penalty_order  order of the O'Sullivan difference penalty
+#     n_lambda       size of the lambda grid searched by REML
+# Rows, in order:
+#     1-10  B x seed: B = 20, 100, 1000 with seeds 0-2, and B = 500 with seed 0 (stability of the
+#           permutation p-values); 0.1:20:20:0:2:60 and 0.1:20:1000:0:2:60 are also the regcurve
+#           reference fits of the engines step (pyGAM / mgcv comparison)
+#     11-14 K = 10, 15, 25, 30
+#     15    penalty order 3
+#     16-17 lambda grid of 30 and 120 values
+#     18-19 domain alpha = 0.05, 0.2
+# Outputs: output/<dataset>/lineage_fit/<domain run>/regcurve/perm<B>_nlam<n_lambda>_pen<order>_mass0.5_cond-none_seed<seed>
 SWEEP="0.1:20:20:0:2:60 0.1:20:20:1:2:60 0.1:20:20:2:2:60
        0.1:20:100:0:2:60 0.1:20:100:1:2:60 0.1:20:100:2:2:60
        0.1:20:500:0:2:60
@@ -88,13 +110,12 @@ run() {                                     # run [container] "command"
 step_preprocess() {                         # DATASET
     case "$DATASET" in
         share_seq)    run "python3 -m preprocessing.share_seq --stage all --n-jobs 8" ;;
-        10x_genomics) run "$PROJECT/container/container.sif" "python3 -m preprocessing.10x_genomics --stage all --n-jobs 8" ;;
     esac
 }
 
 step_ti() {                                 # DATASET
     local root
-    case "$DATASET" in share_seq) root="TAC-1" ;; 10x_genomics) root="RG, Astro, OPC" ;; esac
+    case "$DATASET" in share_seq) root="TAC-1" ;; esac
     run "python3 -m preprocessing.ti_embed --out output/$DATASET --dataset $DATASET --root-celltype '$root' --neighbor-pcs 10 --n-neighbors 30"
     run "python3 -m preprocessing.ti_palantir --out output/$DATASET --n-jobs -1"
     run "python3 -m preprocessing.ti_cellrank --out output/$DATASET --n-jobs 8 --use-petsc"
@@ -120,15 +141,21 @@ fit_and_label() {                           # domain_alpha K n_perm seed penalty
 step_fit()   { fit_and_label 0.1 20 10000 0 2 60; }                          # DATASET TOOL
 step_sweep() { for s in $SWEEP; do IFS=: read -r a k b seed pen lam <<< "$s"; fit_and_label "$a" "$k" "$b" "$seed" "$pen" "$lam"; done; }
 
+# Engine comparison (other_tests/), not reported in the paper: the same penalised-spline model fitted
+# with pyGAM (GCV, B = 20; container nc.sif) and with mgcv-rust (REML, B = 20 and 1000; container
+# rust.sif), on share_seq / CellRank and the baseline domain. compare_pygam then compares the fitted
+# curves (rmse/sd, correlation, amplitude on a common u grid) and the edf with our regcurve fits of the
+# same B, which come from the sweep (0.1:20:20:0:2:60 and 0.1:20:1000:0:2:60): run "sweep" before "engines".
+# Outputs: output/share_seq/lineage_fit/<domain>/{pygam,mgcv}/... and output/share_seq/compare_pygam/...
 step_engines() {                            # share_seq / cellrank only, baseline domain
     local d="--dataset share_seq --tool cellrank --output output --domain-run $DOMAIN"
     local rc20=regcurve/perm20_nlam60_pen2_mass0.5_cond-none_seed0 rc1000=regcurve/perm1000_nlam60_pen2_mass0.5_cond-none_seed0
-    run "python3 -m pygam_fit $d --n-perm 20 --seed 0 --n-jobs 8"
+    run "python3 -m other_tests.pygam_fit $d --n-perm 20 --seed 0 --n-jobs 8"
     for b in 20 1000; do
-        run "$PROJECT/container/rust.sif" "python3 -m lineage_fit_mgcv $d --n-perm $b --seed 0 --method REML --n-jobs 8"
+        run "$PROJECT/container/rust.sif" "python3 -m other_tests.lineage_fit_mgcv $d --n-perm $b --seed 0 --method REML --n-jobs 8"
     done
-    run "python3 -m test.compare_pygam $d --runs $rc20 mgcv/perm20_mass0.5_cond-none_seed0_REML pygam/spl20_GCV_lam0.001-100000x17_perm20_det0.05_grid100_seed0"
-    run "python3 -m test.compare_pygam $d --runs $rc1000 mgcv/perm1000_mass0.5_cond-none_seed0_REML"
+    run "python3 -m other_tests.compare_pygam $d --runs $rc20 mgcv/perm20_mass0.5_cond-none_seed0_REML pygam/spl20_GCV_lam0.001-100000x17_perm20_det0.05_grid100_seed0"
+    run "python3 -m other_tests.compare_pygam $d --runs $rc1000 mgcv/perm1000_mass0.5_cond-none_seed0_REML"
 }
 
 step_downstream() {                         # DATASET TOOL: three arms on the main fit and labels
@@ -158,15 +185,12 @@ step_chromatin_bh() {
     run "python3 -m chromatin.structural_bh --output output --chain $CHAIN_L2 --run eused_kselect_perm${N_PERM_CHROMATIN}_boot20x0.8_seed0"
 }
 
-step_check() { run "python3 -m chromatin.check_structural"; }
 
-step_figures() {                            # DATASET
-    local r="--root output/$DATASET --dataset $DATASET --out output/$DATASET/lineage_figures"
-    run "python3 plot_code/ti_comparison_figure.py $r"
-    run "python3 plot_code/lineage_figure.py $r"
-    run "python3 plot_code/order_figure.py $r"
-    run "python3 plot_code/chromatin_figure.py $r"
-    [ "$DATASET" = share_seq ] && run "python3 plot_code/marker_genes.py --root output/share_seq --out output/share_seq/lineage_figures"
+step_figures() {                            # DATASET (share_seq): the figures and numbers of the paper
+    local out=output/$DATASET/lineage_figures
+    run "mkdir -p $out && python3 plots/methods_figure.py $out/methods_overview.svg"            # Figure 1
+    run "python3 plots/figure_share_seq/figure_share_seq_results.py --root output/$DATASET --tool cellrank --out $out"   # Figures 2, 3
+    for tool in $TOOLS; do run "python3 plots/figure_share_seq/edf_shape.py --root output/$DATASET --tool $tool"; done   # straight fits
 }
 
 step_hyper() {                              # VARIANT (share_seq): own output root, main chain, k-medoids arm
@@ -203,8 +227,12 @@ step_hyper() {                              # VARIANT (share_seq): own output ro
     done
 }
 
+step_ti_figure() {                          # DATASET: trajectory-inference overview (first figure)
+    run "python3 plots/figure_share_seq/figure_share_seq_ti.py --root output/$DATASET --dataset $DATASET --tool cellrank --out output/$DATASET/lineage_figures"
+}
+
 step_hyper_figures() {
-    run "python3 plot_code/hyper_figure.py --main output/share_seq --hyper $HYPER_ROOT --out $HYPER_ROOT/figures"
+    run "python3 hyperparams_check/hyper_figure.py --main output/share_seq --hyper $HYPER_ROOT --out $HYPER_ROOT/figures"
 }
 
 if [ -n "${STEP:-}" ]; then
@@ -220,9 +248,9 @@ fi
 # ================================================================================== submit mode
 STEP_ARG=${1:-}
 shift || true
-DATASETS=${*:-share_seq 10x_genomics}
+DATASETS=${*:-share_seq}
 for ds in $DATASETS; do
-    case "$ds" in share_seq|10x_genomics) ;; *) echo "unknown dataset $ds"; exit 1 ;; esac
+    case "$ds" in share_seq) ;; *) echo "unknown dataset $ds"; exit 1 ;; esac
 done
 mkdir -p "$PROJECT/logs"
 DEP=""                                      # afterok dependency on the previous step (step "all")
@@ -248,11 +276,11 @@ submit_step() {                             # submits one step; sets IDS to its 
             for ds in $DATASETS; do for tool in $TOOLS; do ids+=("$(submit chromatin "$ds" "$tool")"); done; done
             local saved=$DEP; DEP=$(IFS=:; echo "${ids[*]}")
             ids+=("$(submit chromatin_bh "" "" --cpus-per-task=1 --mem=4G)"); DEP=$saved ;;
-        check)
-            ids+=("$(submit check "" "" --cpus-per-task=4 --mem=8G)") ;;
         hyper)
             local spec
             for spec in $HYPER; do VARIANT=${spec%%:*}; ids+=("$(submit hyper share_seq "")"); done; VARIANT="" ;;
+        ti_figure)
+            ids+=("$(submit ti_figure share_seq "" --cpus-per-task=1 --mem=16G)") ;;
         hyper_figures)
             ids+=("$(submit hyper_figures share_seq "" --cpus-per-task=1 --mem=16G)") ;;
         figures)
@@ -268,6 +296,6 @@ case "$STEP_ARG" in
         for s in preprocess ti domain fit sweep engines downstream chromatin figures; do
             submit_step "$s"; DEP=$IDS
         done ;;
-    "") sed -n '9,36p' "$SCRIPT"; exit 1 ;;
+    "") sed -n '9,37p' "$SCRIPT"; exit 1 ;;
     *)  submit_step "$STEP_ARG" ;;
 esac

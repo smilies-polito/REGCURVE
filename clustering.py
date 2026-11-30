@@ -1,5 +1,5 @@
 """
-S6 -- clustering the genes of each portrait set on a precomputed distance.
+Clustering the genes of each portrait set on a precomputed distance.
 
     ward       hierarchical, Ward linkage          sweeps k           Euclidean distances only (l2)
     average    hierarchical, average linkage       sweeps k           any distance
@@ -7,10 +7,9 @@ S6 -- clustering the genes of each portrait set on a precomputed distance.
     kmedoids   FasterPAM                           sweeps k           any distance
     leiden     Leiden on a kNN graph               sweeps resolution  any distance
 
-Ward on the precomputed l2 matrix is exactly Ward on the stacked portrait vectors (l2 is
-Euclidean), so no PCA step is needed. One selection rule for every technique: sweep the
-parameter, keep values whose smallest cluster has >= min_cluster_size genes, take the best
-silhouette on the distance (fallback, recorded: best silhouette).
+One selection rule for every technique: sweep the parameter, keep values whose smallest cluster 
+has >= min_cluster_size genes, take the best silhouette on the distance (fallback, recorded: best 
+silhouette).
 
 Each cluster is summarised by its medoid gene. With the elastic distance, --phases aligns every
 member to its medoid: phase_shift > 0 means the gene runs the medoid's shape later along u.
@@ -47,8 +46,6 @@ TABLE = "clusters.tsv"
 TABLE_COLUMNS = ["code", "set", "dataset", "tool", "dim", "status", "reasons", "n_genes", "method",
                  "param", "k", "silhouette", "sizes", "medoids", "timestamp"]
 
-
-# ================================================================ techniques
 class ClusteringMethod(ABC):
     name: str = ""
     param_name: str = "k"
@@ -142,8 +139,6 @@ class Leiden(ClusteringMethod):
 
 METHODS = ("ward", "average", "complete", "kmedoids", "leiden")
 
-
-# =================================================================== config
 @dataclass
 class ClusteringConfig:
     method: str = "ward"
@@ -201,8 +196,6 @@ def run_name(c: ClusteringConfig) -> str:
             par += f"_init{int(c.kmedoids_n_init)}"
     return f"{c.method}_{par}_min{int(c.min_cluster_size)}_seed{int(c.seed)}"
 
-
-# =================================================================== result
 @dataclass
 class ClusteringResult:
     genes: pd.Index
@@ -252,7 +245,6 @@ def load_clusters(path: str) -> dict:
                 linkage=np.asarray(c["linkage"]) if "linkage" in c else None, obs=a.obs.copy())
 
 
-# =============================================================== clustering
 class PortraitClustering:
     def __init__(self, config: ClusteringConfig | None = None, euclidean: bool = False,
                  verbose: bool = True):
@@ -329,7 +321,6 @@ def _relabel_by_size(labels) -> np.ndarray:
     return np.array([mapping[l] for l in labels])
 
 
-# ====================================================================== run
 def run(dataset: str, tool: str, output: str, given: dict, lineages=None, phases: bool = False,
         n_jobs: int = 1, **cfg) -> dict:
     from datetime import datetime
@@ -394,7 +385,7 @@ def run(dataset: str, tool: str, output: str, given: dict, lineages=None, phases
 
 if __name__ == "__main__":
     d = ClusteringConfig()
-    p = argparse.ArgumentParser(description="S6 clustering of portraits on a distance run")
+    p = argparse.ArgumentParser(description="clustering of portraits on a distance run")
     runs.add_common_args(p, "distance_run")
     p.add_argument("--method", default=d.method, choices=METHODS)
     p.add_argument("--k-min", type=int, default=d.k_min)

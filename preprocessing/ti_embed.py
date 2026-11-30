@@ -9,7 +9,7 @@ import scanpy as sc
 
 try:
     from . import ti_utils as tu
-except ImportError:              # run as a script: python preprocessing/ti_embed.py
+except ImportError:              
     import ti_utils as tu
 
 EMBED_DEFAULTS = dict(
@@ -43,7 +43,6 @@ def _embed(cfg: dict) -> None:
         raise KeyError(f"rna.obs has no column {cfg['celltype_key']!r}; "
                        f"available: {list(rna.obs.columns)}")
 
-    # seurat_v3 models raw counts; the default "seurat" flavor expects log data
     sc.pp.highly_variable_genes(rna, n_top_genes=cfg["n_top_genes"],
                                 flavor="seurat_v3", layer="counts")
     tu.log(f"highly variable genes: {int(rna.var['highly_variable'].sum())}")
@@ -162,7 +161,6 @@ def _root(cfg: dict) -> None:
     tu.write_json(payload, "root.json", cfg)
 
     tu.save_fig(_plot_root(rna, root, cfg), "root.png", cfg)
-    # redraw embedding.png now that the root is known, to mark it on the diffusion map
     tu.save_fig(_plot_embedding(rna, cfg, root=root), "embedding.png", cfg)
 
 

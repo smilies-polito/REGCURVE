@@ -115,7 +115,7 @@ def lineage_adequacy(tau, w, n_basis, beta=10.0) -> dict:
 
 def lineage_metrics(tau, W, lineage_idx, cells, u, n_basis=10, beta=10.0,
                     q_lo=0.01, q_hi=0.99) -> dict:
-    """All gene-independent S2 metrics of one lineage, ending in the adequacy verdict."""
+    """All gene-independent lineage-domain metrics of one lineage, ending in the adequacy verdict."""
     W = np.asarray(W, dtype=np.float64)
     w_raw = W[:, lineage_idx]
     w_sel = np.where(cells, w_raw, 0.0)
@@ -548,9 +548,7 @@ def mod_key(lineage: str) -> str:
     return str(lineage).replace("/", "_")
 
 
-# ================================================================ Fréchet (numba)
 _FRECHET_KERNELS = None
-
 
 def _frechet_kernels():
     """Compile the discrete Fréchet kernels once per process (numba is imported lazily)."""

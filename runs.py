@@ -16,7 +16,7 @@ Every stage writes into a folder named after its own settings, nested under the 
 Each script takes the upstream run names as options (--domain-run, --fit-run, --label-run,
 --portrait-run, --distance-run, --cluster-run); a missing one defaults to the only run there is.
 
-Portraits are split by dimension, so the unit after S4 is a *set*: `<code>__<dim>` with dim
+Portraits are split by dimension, so the unit after the portraits is a *set*: `<code>__<dim>` with dim
 3d (genes with an enhancer link: E, P, D), 2d (genes without: E, P) or all (no split).
 """
 from __future__ import annotations
@@ -88,7 +88,6 @@ def read_config(folder: str) -> dict:
         return json.load(fh)
 
 
-# ----------------------------------------------------------------------- codes and sets
 def wanted_codes(dataset: str, tool: str, lineages) -> set | None:
     """Experiment codes asked for with --lineage (names or codes); None = all."""
     if not lineages:

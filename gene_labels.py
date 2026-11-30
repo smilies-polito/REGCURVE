@@ -1,5 +1,5 @@
 """
-S3b -- gene labels: which genes change along each lineage (gene-level screen).
+Gene labels: which genes change along each lineage (gene-level screen).
 
 For every gene of a fit run (regcurve or mgcv):
 
@@ -57,7 +57,7 @@ AMPLITUDE_GRID = 100                       # points of u for the descriptive amp
 CATEGORIES = ("untested", "not_screened", "screened", "unconfirmed",
               "E", "P", "D", "EP", "ED", "PD", "EPD")
 SYMBOL = {"dynamic": "+", "flat": "-", "tested": "o", "untested": ".", "n/a": "x"}
-TABLE = "gene_labels.tsv"                       # both tables: one per label run folder
+TABLE = "gene_labels.tsv"                       
 DETECTION_TABLE = "gene_labels_detection.tsv"
 TABLE_COLUMNS = ([ "code", "dataset", "tool", "lineage", "status", "reasons", "n_genes",
                    "n_tested_genes", "n_screened_genes"]
@@ -108,7 +108,6 @@ def run_name(c: dict) -> str:
     return f"alpha{fmt(c['alpha'])}_det{fmt(c['min_detect'])}_pv{pv}_confirm{c['confirm']}"
 
 
-# ===================================================================== p-values
 def binned_pvalues(F, F_null, detect, n_bins: int) -> tuple[np.ndarray, np.ndarray]:
     """Null values pooled within detection bins (the rule of utils.permutation_pvalues).
 
@@ -170,7 +169,6 @@ def axis_pvalues(fit: ad.AnnData, tested: np.ndarray, cfg: LabelConfig):
     return p, floor
 
 
-# ======================================================================= labels
 def simes(p: np.ndarray, tested: np.ndarray) -> np.ndarray:
     """Simes p-value of each row over its tested entries; NaN for rows with none tested."""
     k = tested.sum(1)
@@ -311,7 +309,6 @@ def label_lineage(fit: ad.AnnData, cfg: LabelConfig, timestamp: str) -> dict:
     return dict(table=table, row=row, det_rows=det_rows)
 
 
-# ======================================================================= files
 def label_dir(output: str, dataset: str, domain_run: str, fit_run: str, label_run: str) -> str:
     return os.path.join(output, dataset, "gene_labels", domain_run, fit_run, label_run)
 
@@ -415,7 +412,7 @@ def run(dataset: str, tool: str, output: str = OUTPUT, domain_run: str | None = 
 
 if __name__ == "__main__":
     d = LabelConfig()
-    p = argparse.ArgumentParser(description="S3b gene-level dynamicity screen")
+    p = argparse.ArgumentParser(description="gene-level dynamicity screen")
     p.add_argument("--dataset", type=str, required=True)
     p.add_argument("--tool", type=str, required=True, choices=TOOLS)
     p.add_argument("--output", type=str, default=OUTPUT,

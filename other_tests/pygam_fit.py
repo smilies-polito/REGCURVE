@@ -13,6 +13,8 @@ import numpy as np
 import pandas as pd
 from scipy import sparse
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # greta/
+
 import utils
 from lineage import OUTPUT, TOOLS, LineageDomain, fmt, resolve_domain_run, write_config
 from lineage_fit import (MODALITIES, _lineage_files, _mudata_path, fit_dir,
@@ -28,7 +30,7 @@ TABLE_COLUMNS = ["code", "dataset", "tool", "lineage", "status", "reasons", "n_c
 
 @dataclass
 class PygamConfig:
-    n_splines: int = 20            # same basis size as K = 20 in S2
+    n_splines: int = 20            # same basis size as K = 20 in lineage_fit.py
     objective: str = "GCV"         # pyGAM gridsearch criterion: GCV or UBRE
     lam_min: float = 1e-3
     lam_max: float = 1e5
@@ -57,7 +59,6 @@ class PygamConfig:
         return np.logspace(np.log10(self.lam_min), np.log10(self.lam_max), int(self.n_lam))
 
 
-# ================================================================== one gene
 def _gam_fit(x, y, w, cfg_d, lam_grid):
     """Weighted pyGAM fit; returns (rss, edf, lam, fitted model)."""
     from pygam import LinearGAM, s
@@ -102,8 +103,6 @@ def _fit_block(Y, u, w, perms, cfg_d, lam_grid, u_grid):
             out["F_null"][j, b] = utils.f_ratio(rss0p, rssp, edfp, n)
     return out
 
-
-# =============================================================== one modality
 def fit_modality(Y, rows, u, w, perms, cfg: PygamConfig, u_grid, gene_idx=None) -> dict:
     """All genes of one modality of one lineage, genes below min_detect left as NaN."""
     from joblib import Parallel, delayed
@@ -219,7 +218,7 @@ def run(dataset, tool, output=OUTPUT, n_genes=None, domain_run=None, **cfg) -> d
                 .set_axis(mdata.mod["D"].var_names.astype(str)).reindex(genes, fill_value=False)
                 .to_numpy(dtype=bool))
     gene_idx = None
-    if n_genes:                                    # benchmarking: a fixed random gene subset
+    if n_genes:                                    
         rng = np.random.default_rng(config.seed)
         gene_idx = np.sort(rng.choice(len(genes), size=min(int(n_genes), len(genes)),
                                       replace=False))
@@ -237,9 +236,9 @@ def run(dataset, tool, output=OUTPUT, n_genes=None, domain_run=None, **cfg) -> d
                     timestamp=timestamp)
         if not dom.adequate:
             rows[code] = dict(base, status="skipped",
-                              reasons="S2 inadequate: " + "; ".join(dom.metrics["reasons"]))
+                              reasons="lineage domain inadequate: " + "; ".join(dom.metrics["reasons"]))
             remove(path)
-            print(f"[pyGAM] {dom.lineage}: skipped (S2 inadequate)")
+            print(f"[pyGAM] {dom.lineage}: skipped (lineage domain inadequate)")
             continue
         t0 = time.time()
         meta = dict(dataset=dataset, tool=tool, s2_timestamp=ids["timestamp"])

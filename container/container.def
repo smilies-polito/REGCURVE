@@ -1,42 +1,5 @@
 Bootstrap: docker
-# ubuntu:26.04, linux/amd64 manifest. For the reference build, replace the tag by its digest
-# (a tag can move; a digest cannot):
-#     crane digest --platform linux/amd64 ubuntu:26.04
-#     (or: docker buildx imagetools inspect ubuntu:26.04  -> the linux/amd64 entry)
-# and write:  From: ubuntu@sha256:<digest>   (also update the base.image label below)
 From: ubuntu:26.04
-
-# ---------------------------------------------------------------------------------------------
-# GRETA -- reproducible environment, resolved and installed on the server at build time.
-#
-# Build (from greta/):  singularity build greta.sif container/container.def
-# Run   (from greta/):  singularity run --bind .:/greta greta.sif --distance elastic --clustering kmedoids --n-jobs 8
-#
-# The image holds the environment only; the greta/ folder (code, mouse_hair/ data,
-# output/) is bound at /greta when running.
-#
-# Reproducibility:
-#   * base image pinned (by digest, see above; linux/amd64); Ubuntu packages from
-#     snapshot.ubuntu.com at a fixed date (only ca-certificates, needed to reach the snapshot
-#     over https, comes from the base image's own sources; its version is in apt.txt);
-#   * Python environment in its own venv (/opt/greta-env/venv), isolated from the Ubuntu
-#     python3-* packages, so no --break-system-packages / --ignore-installed is needed;
-#   * PETSc v3.25.4 and SLEPc v3.25.1 built from their release tags; the checked-out commits
-#     are recorded in the image;
-#   * direct Python dependencies pinned to exact versions (container/requirements.txt); anything
-#     not listed there (build dependencies of sdists, unlisted transitive deps, setuptools) is
-#     resolved by a pinned uv with --exclude-newer, so only releases published before
-#     GRETA_EXCLUDE_NEWER are considered and every build resolves to the same set;
-#   * wheels where they exist for Python 3.14; sorted-nearest, ncls and circe-py have none and
-#     are built from source (circe-py links the system BLAS/LAPACK), with build dependencies
-#     under the same cutoff;
-#   * pygagam pinned by URL and sha256;
-#   * petsc4py / slepc4py installed last, built from source against /petsc and /slepc and
-#     against the final numpy of the environment;
-#   * the resolved environment is frozen into the image (/opt/greta-env/environment.txt);
-#   * fixed runtime environment: hash seed, single-threaded BLAS (parallelism comes from
-#     --n-jobs), no user site-packages from $HOME, no host PYTHONPATH, UTC, C.UTF-8.
-# ---------------------------------------------------------------------------------------------
 
 %labels
     org.opencontainers.image.title       GRETA
@@ -54,9 +17,6 @@ From: ubuntu:26.04
     outputs are read from and written to that folder.
 
     Apps:
-        singularity run --bind .:/greta greta.sif [run_experiment.py options]      full experiment (S0-S9)
-        singularity run --app s0 --bind .:/greta greta.sif [--rebuild]             input MuData only
-        singularity run --app checks --bind .:/greta greta.sif [check names]       synthetic checks
         singularity run --app versions greta.sif                                    installed packages
 
 %files
@@ -96,15 +56,11 @@ From: ubuntu:26.04
     VENV=/opt/greta-env/venv
     PY=${VENV}/bin/python
 
-    # any failed index download stops the build (by default apt only warns and carries on)
     APT_UPDATE="apt-get -o Acquire::Retries=5 update --error-on=any"
 
-    # 1) CA certificates from the base image's own sources (plain http, GPG-signed):
-    #    snapshot.ubuntu.com redirects every request to https, and the bare image has no CA bundle
     ${APT_UPDATE}
     apt-get install -y --no-install-recommends ca-certificates
 
-    # 2) everything else from a fixed snapshot over https (codename read from the base image)
     . /etc/os-release
     rm -f /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list
     rm -rf /var/lib/apt/lists/*
@@ -134,24 +90,19 @@ From: ubuntu:26.04
         liblapack-dev
     rm -rf /var/lib/apt/lists/*
 
-    # isolated Python environment and pinned resolver
     mkdir -p /opt/greta-env
     python3 -m venv ${VENV}
     ${PY} -m pip install "uv==0.8.0"
     UVI="${VENV}/bin/uv pip install --python ${PY} --exclude-newer ${GRETA_EXCLUDE_NEWER}"
 
-    # build tools (exact pins where requirements.txt has them; the setuptools ranges are fixed
-    # by the publication cutoff); also used later by the petsc4py / slepc4py builds
     ${UVI} "setuptools<81" "setuptools_scm<9" "wheel==0.48.0" "Cython==3.0.12" "numpy==2.5.2"
 
-    # PETSc
     git clone --depth 1 --branch v3.25.4 https://gitlab.com/petsc/petsc.git /petsc
     cd /petsc
     ./configure --with-mpi=0 --with-cc=gcc --with-cxx=g++ --with-fc=gfortran --download-f2cblaslapack
     make PETSC_DIR=/petsc PETSC_ARCH=arch-linux-c-debug all
     make PETSC_DIR=/petsc PETSC_ARCH=arch-linux-c-debug check
 
-    # SLEPc
     git clone --depth 1 --branch v3.25.1 https://gitlab.com/slepc/slepc.git /slepc
     cd /slepc
     ./configure
@@ -159,28 +110,22 @@ From: ubuntu:26.04
     make SLEPC_DIR=/slepc PETSC_DIR=/petsc PETSC_ARCH=arch-linux-c-debug check
     cd /
 
-    # direct dependencies at exact versions; transitive ones fixed by the publication cutoff
     ${UVI} -r /opt/greta-env/requirements.txt
 
-    # pygagam: TestPyPI only, pinned by sha256, without its numpy<2 declaration
     ${UVI} --no-deps \
         "pygagam @ https://test-files.pythonhosted.org/packages/66/e9/049aaea1f0adcf15a38916d7f0ca3c0b6ff75856be32745a2caffa4bc1ba/pygagam-0.3.0-py3-none-any.whl#sha256=52480e77ac73098dd9f4997d05b015245582ad11e688d8026a79e0349babe58b"
 
-    # last: petsc4py / slepc4py from source, against /petsc, /slepc and the final numpy
     ${UVI} --no-build-isolation --no-binary petsc4py "petsc4py==3.25.4"
     ${UVI} --no-build-isolation --no-binary slepc4py "slepc4py==3.25.1"
 
-    # PETSc/SLEPc must initialise, and every module the code imports must load
     ${PY} -c "import petsc4py, slepc4py; petsc4py.init(); slepc4py.init(); \
 from petsc4py import PETSc; from slepc4py import SLEPc; \
 print('PETSc', PETSc.Sys.getVersion(), 'SLEPc', SLEPc.Sys.getVersion())"
     ${PY} -c "import numpy, scipy, pandas, anndata, mudata, sklearn, matplotlib, plotly, joblib, pygam, \
 numba, fdasrsf, kmedoids, leidenalg, igraph, tslearn, scanpy, pyranges, circe, pygagam"
 
-    # mount point for the bound greta/ folder
     mkdir -p /greta
 
-    # provenance of the environment, written into the image
     cd /opt/greta-env
     ${VENV}/bin/uv pip freeze --python ${PY} > environment.txt
     ${VENV}/bin/uv pip check --python ${PY} > pip-check.txt 2>&1 || true
@@ -192,15 +137,6 @@ numba, fdasrsf, kmedoids, leidenalg, igraph, tslearn, scanpy, pyranges, circe, p
     dpkg-query -W -f '${Package}=${Version}\n' > apt.txt
     sha256sum requirements.txt container.def environment.txt apt.txt > MANIFEST.sha256
 
-%runscript
-    exec python /greta/run_experiment.py "$@"
-
-%apprun s0
-    exec python /greta/obtain_matrices.py "$@"
-
-%apprun checks
-    cd /tmp && exec python /greta/checks.py "$@"
-
 %apprun versions
     cat /opt/greta-env/python.txt /opt/greta-env/environment.txt
     echo
@@ -209,7 +145,6 @@ numba, fdasrsf, kmedoids, leidenalg, igraph, tslearn, scanpy, pyranges, circe, p
     cat /opt/greta-env/MANIFEST.sha256
 
 %test
-    # the code is not in the image: check that PETSc/SLEPc initialise and every imported module loads
     python -c "import petsc4py, slepc4py; petsc4py.init(); slepc4py.init(); \
 from petsc4py import PETSc; from slepc4py import SLEPc"
     python -c "import numpy, scipy, pandas, anndata, mudata, sklearn, matplotlib, plotly, joblib, pygam, \

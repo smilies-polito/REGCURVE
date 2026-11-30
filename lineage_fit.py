@@ -198,7 +198,7 @@ def fit_modality(basis: LineageBasis, Y, rows, perms) -> dict:
 
 @dataclass
 class LineageFit:
-    """S3a result of one lineage: per-gene statistics, coefficients and permutation nulls."""
+    """Fit result of one lineage: per-gene statistics, coefficients and permutation nulls."""
     lineage: str
     code: str
     genes: pd.Index
@@ -324,7 +324,7 @@ def run(dataset: str, tool: str, output: str = OUTPUT, domain_run: str | None = 
     Writes output/<dataset>/lineage_fit/<domain run>/regcurve/<fit run>/<code>.h5ad, config.json
     and the run's fit.tsv; the fit run is named after the settings (run_name).
     Raises before writing anything on invalid configuration, missing
-    inputs, or cell names that differ between the MuData and an S2 file.
+    inputs, or cell names that differ between the MuData and a lineage-domain file.
     """
     import mudata as md
 
@@ -370,7 +370,7 @@ def run(dataset: str, tool: str, output: str = OUTPUT, domain_run: str | None = 
         r = dom.rows
         meta = dict(dataset=dataset, tool=tool, s2_timestamp=ids["timestamp"])
         if not dom.adequate:
-            reasons = ["S2 inadequate: " + "; ".join(dom.metrics["reasons"])]
+            reasons = ["lineage domain inadequate: " + "; ".join(dom.metrics["reasons"])]
             # tie is the highest quota of lineage mass along u
             tie = dict(max_tie_fraction=utils.max_tie_fraction(dom.u[r], dom.weights[r]))
             rows[code] = _row(code, dataset, tool, dom.lineage, "skipped", reasons, r.size, K,

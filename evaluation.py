@@ -1,5 +1,5 @@
 """
-S7 + S8 -- descriptors and evaluation of one cluster run.
+Descriptors and evaluation of one cluster run.
 
 Per set (one lineage, one dimension). No per-axis test is made: genes were selected as dynamic
 along the lineage (Simes + BH over their tested axes); per-axis features describe the fitted curves.
@@ -47,7 +47,6 @@ EXPRESSION = "E"
 CHROMATIN_AXES = ("D", "P")          # chromatin axes compared with E, in name order
 
 
-# ================================================================ descriptors (S7)
 def event_order(u_half: dict, modalities, order_tol: float = 0.02) -> str:
     """Axes by increasing u_half, e.g. "D<E=P". Consecutive axes closer than order_tol are tied
     (so ties chain); tied axes are written in the order of `modalities`."""
@@ -136,7 +135,6 @@ def timing_table(s: dict, axes, order_tol: float = 0.02) -> pd.DataFrame:
                          for i in range(len(s["genes"]))], index=s["genes"])
 
 
-# ================================================================== checks (S8)
 class Stability:
     def __init__(self, n_boot: int = 50, frac: float = 0.8, seed: int = 0):
         self.n_boot, self.frac, self.seed = n_boot, frac, seed
@@ -167,7 +165,6 @@ class Stability:
         return summary, per_cluster
 
 
-# ========================================================== cluster annotation
 def _finite(x) -> np.ndarray:
     x = np.asarray(x, dtype=float)
     return x[np.isfinite(x)]
@@ -338,7 +335,6 @@ def cluster_summary(s: dict, labels, medoids, timing: pd.DataFrame, config=None,
     return pd.DataFrame(rows)
 
 
-# ====================================================================== run
 @dataclass
 class EvalConfig:
     n_boot: int = 50
@@ -474,7 +470,7 @@ def _figures(fdir, s, D, c, timing, row, stab_cl, dname, mds, seed):
 
 if __name__ == "__main__":
     d = EvalConfig()
-    p = argparse.ArgumentParser(description="S7-S8 descriptors and evaluation of a cluster run")
+    p = argparse.ArgumentParser(description="descriptors and evaluation of a cluster run")
     runs.add_common_args(p, "cluster_run")
     p.add_argument("--n-boot", type=int, default=d.n_boot, help="gene subsamples for stability")
     p.add_argument("--frac", type=float, default=d.frac, help="fraction of genes per subsample")

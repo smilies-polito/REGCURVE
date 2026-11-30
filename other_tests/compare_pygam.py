@@ -1,6 +1,6 @@
 """Curve agreement between lineage fit runs (any engine: regcurve, mgcv, pygam).
 
-    python test/compare_pygam.py --dataset share_seq --tool cellrank \
+    python3 -m other_tests.compare_pygam --dataset share_seq --tool cellrank \
         --runs regcurve/perm20_nlam60_... mgcv/perm20_... pygam/spl20_...
 
 A run is `<engine>/<fit run>` inside --domain-run (default: the only domain run), or
@@ -48,7 +48,7 @@ MOD_NAMES = {"E": "E", "P": "P", "D": "D"}
 def short_labels(keys):
     """Short display label per run: the engine, plus the settings that tell apart runs of the
     same engine (and the domain-run settings, when runs come from several domain runs)."""
-    parts = {k: k.split("/") for k in keys}               # [domain?, engine, fit run]
+    parts = {k: k.split("/") for k in keys} 
     out = {}
     for k, p in parts.items():
         eng, toks = p[-2], p[-1].split("_")
@@ -60,7 +60,7 @@ def short_labels(keys):
                      if any(t not in q[0].split("_") for q in parts.values() if len(q) == 3)]
             lab += " (" + " ".join(dtoks) + ")"
         out[k] = lab
-    if len(set(out.values())) < len(out):                 # fall back to the full path
+    if len(set(out.values())) < len(out):  
         return {k: k for k in keys}
     return out
 
@@ -71,6 +71,7 @@ def _style_axes(ax):
     ax.spines[["top", "right"]].set_visible(False)
     ax.spines[["left", "bottom"]].set_color(MUTED)
     ax.tick_params(colors=MUTED, labelsize=8, length=3)
+
 DEFAULT_GRID = np.linspace(0.01, 0.99, 100)
 
 

@@ -163,7 +163,7 @@ def build(out: str, tool: str, celltype_key: str = "celltype") -> str:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Build the GRETA input MuData of one TI tool.")
     parser.add_argument("--out", type=str, required=True,
-                        help="dataset folder holding the S0, ti_embed and S1 outputs; "
+                        help="dataset folder holding the preprocessing, ti_embed and trajectory-inference outputs; "
                              "the MuData is written there")
     parser.add_argument("--tool", type=str, required=True, choices=TOOLS,
                         help="trajectory-inference tool whose outputs are assembled")
