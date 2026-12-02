@@ -187,10 +187,12 @@ step_chromatin_bh() {
 
 
 step_figures() {                            # DATASET (share_seq): the figures and numbers of the paper
-    local out=output/$DATASET/lineage_figures
+    # The paper runs live in output/old_<dataset> (see greta_paper_runs/REPORT.md); set FIG_ROOT=output/<dataset>
+    # once the chain has been rerun there. Figures are written to output/<dataset>/lineage_figures.
+    local src=${FIG_ROOT:-output/old_$DATASET} out=output/$DATASET/lineage_figures
     run "mkdir -p $out && python3 plots/methods_figure.py $out/methods_overview.svg"            # Figure 1
-    run "python3 plots/figure_share_seq/figure_share_seq_results.py --root output/$DATASET --tool cellrank --out $out"   # Figures 2, 3
-    for tool in $TOOLS; do run "python3 plots/figure_share_seq/edf_shape.py --root output/$DATASET --tool $tool"; done   # straight fits
+    run "python3 plots/figure_share_seq/figure_share_seq_results.py --root $src --tool cellrank --out $out"   # Figures 2-4
+    for tool in $TOOLS; do run "python3 plots/figure_share_seq/edf_shape.py --root $src --tool $tool"; done   # straight fits
 }
 
 step_hyper() {                              # VARIANT (share_seq): own output root, main chain, k-medoids arm

@@ -1,19 +1,22 @@
 """
 Results figures of the paper (SHARE-seq, CellRank), text-block width (6.22 in), built from the panels of
-figure_share_seq_ti.py and figure_share_seq_palantir.py:
+figure_share_seq_ti.py and figure_share_seq_palantir.py, in the order the Results cite them; the three
+figures share one float page.
 
-    figure_share_seq_clusters   a  cell types and fate probabilities on the UMAP (root cell marked)
-                                b  pseudotime per cell type
-                                c  marker genes per cell type
-                                d  median portraits of the clusters, Hair Shaft and (smaller) Medulla, in the
+    figure_share_seq_trajectory a  cell types and fate probabilities on the UMAP (root cell marked)
+                                b  marker genes per cell type
+                                c  pseudotime per cell type
+    figure_share_seq_clusters   a  median portraits of the clusters, Hair Shaft and (smaller) Medulla, in the
                                    E-D, D-P and E-P planes
-                                e  timing descriptors per cluster, Hair Shaft and Medulla
-    figure_share_seq_details    a  fitted curves of Trps1 and Lef1 (Hair Shaft)
-                                b  cluster types of the genes selected along both HS and IRS
-                                c  known HS and IRS markers along the two lineages
-                                d  CellRank vs Palantir pseudotime
-                                e  genes selected with the two TI tools
-                                f  cluster types with the two TI tools
+                                b  half-change point and width per cluster, Hair Shaft and Medulla; on top,
+                                   share of genes with detectable expression
+                                c  cluster types of the genes selected along both HS and IRS
+                                d  known HS and IRS markers along the two lineages
+    figure_share_seq_timing     a  cluster lags of D and P with respect to E, expression-dominant clusters
+                                   of the HS and IRS lineages
+                                b  fitted curves of Trps1 and Lef1 (Hair Shaft)
+                                c  CellRank vs Palantir pseudotime
+                                d  cluster types with the two TI tools
 
     python plots/figure_share_seq/figure_share_seq_results.py --root <output>/share_seq --out <dir>
 """
@@ -92,7 +95,8 @@ def fates_legend(fig, ax):
                columnspacing=0.4, labelspacing=0.2, borderaxespad=0)
 
 
-def figure_clusters(root, tool, out):
+def figure_trajectory(root, tool, out):
+    """Kept as small as possible: one row, legends below the UMAPs."""
     dataset = "share_seq"
     mdata = md.read_h5mu(os.path.join(root, f"greta_input_{tool}.h5mu"))
     with open(os.path.join(root, "root.json")) as fh:
@@ -102,75 +106,98 @@ def figure_clusters(root, tool, out):
     order = list(mdata.obs.groupby(ct, observed=True)["pseudotime"].median().sort_values().index)
     scaled, panel = ti.marker_means(root, dataset, order)
 
-    H = 4.55
+    H = 1.42
     fig = plt.figure(figsize=(W, H))
 
     def at(top, h, left, w):
         return fig.add_axes([left / W, 1 - (top + h) / H, w / W, h / H])
 
-    # row 1, small: TI and marker genes
-    t1, h1 = 0.28, 0.62
+    t1, h1 = 0.22, 0.62
     a0, a = at(t1, h1, 0.3, 0.75), at(t1, h1, 1.12, 0.75)
-    b, c = at(t1, h1, 2.6, 0.45), at(t1, h1, 3.75, 1.4)
+    b, c = at(t1, h1, 2.75, 1.4), at(t1, h1, 5.3, 0.45)
     panel_celltypes(a0, mdata, order)
     ti.panel_fates(a, mdata, root_cell, colours, ti.LINEAGE[dataset])
     a.set_ylabel("")
     fates_legend(fig, a)
-    ti.panel_violins(b, mdata, order, ti.CELLTYPE[dataset], colours)
     ti.GROUP.update({"TAC / proliferation": "TAC", "hair shaft cortex": "HS", "hair shaft": "HS", "medulla": "Med."})
-    ti.panel_markers(fig, c, scaled, panel, ti.CELLTYPE[dataset])
-    c.tick_params(axis="x", labelsize=LAB - 1.5)                  # gene names
-    for t in c.texts:                                             # group names on top
+    ti.panel_markers(fig, b, scaled, panel, ti.CELLTYPE[dataset])
+    b.tick_params(axis="x", labelsize=LAB - 1.5)                  # gene names
+    for t in b.texts:                                             # group names on top
         t.set_fontsize(LAB - 1)
-    for ax, s, dx in ((a0, "a", 0.28), (b, "b", 0.62), (c, "c", 0.7)):
+    ti.panel_violins(c, mdata, order, ti.CELLTYPE[dataset], colours)
+    for ax, s, dx in ((a0, "a", 0.28), (b, "b", 0.7), (c, "c", 0.62)):
         ti.letter(fig, ax, s, dx)
+    save(fig, out, "figure_share_seq_trajectory")
 
-    # row 2: median portraits, HS (five clusters) and Medulla (two, smaller)
+
+def figure_clusters(root, tool, out):
+    dataset = "share_seq"
     hs, med = ti.load_set(root, dataset, tool, ti.HS), ti.load_set(root, dataset, tool, MED)
-    t2, rg = 1.9, 0.09
+    irs = ti.load_set(root, dataset, tool, ti.IRS)
+    ti.TIMING = tuple(t for t in ti.TIMING if t[0] in ("u_half", "width"))   # return and lag not shown here
+
+    H = 3.85
+    fig = plt.figure(figsize=(W, H))
+
+    def at(top, h, left, w):
+        return fig.add_axes([left / W, 1 - (top + h) / H, w / W, h / H])
+
+    # row 1: median portraits, HS (five clusters) and Medulla (two, smaller)
+    t1, rg = 0.5, 0.09
     sq_h, cg_h, x_h = 0.36, 0.32, 0.42
     sq_m, cg_m = 0.28, 0.5
-    grid_h = [[at(t2 + i * (sq_h + rg), sq_h, x_h + j * (sq_h + cg_h), sq_h) for j in range(len(hs["cl"]))]
+    grid_h = [[at(t1 + i * (sq_h + rg), sq_h, x_h + j * (sq_h + cg_h), sq_h) for j in range(len(hs["cl"]))]
               for i in range(len(ti.PLANES))]
     x_m = x_h + len(hs["cl"]) * (sq_h + cg_h) + 0.35
     off = (sq_h - sq_m) / 2
-    grid_m = [[at(t2 + off + i * (sq_h + rg), sq_m, x_m + j * (sq_m + cg_m), sq_m) for j in range(len(med["cl"]))]
+    grid_m = [[at(t1 + off + i * (sq_h + rg), sq_m, x_m + j * (sq_m + cg_m), sq_m) for j in range(len(med["cl"]))]
               for i in range(len(ti.PLANES))]
     order_h = ti.panel_medoids(fig, grid_h, hs)
     order_m = ti.panel_medoids(fig, grid_m, med)
     for grid, name in ((grid_h, "Hair Shaft lineage"), (grid_m, "Medulla lineage")):
         x0, x1 = grid[0][0].get_position().x0, grid[0][-1].get_position().x1
-        fig.text((x0 + x1) / 2, 1 - (t2 - 0.33) / H, name, ha="center", va="bottom", fontsize=LAB + 0.5,
+        fig.text((x0 + x1) / 2, 1 - (t1 - 0.33) / H, name, ha="center", va="bottom", fontsize=LAB + 0.5,
                  fontweight="bold")
-    ti.letter(fig, grid_h[0][0], "d", 0.35)
+    ti.letter(fig, grid_h[0][0], "a", 0.35)
 
-    # row 3: timing descriptors per cluster, HS and Medulla
-    t3, th, tg = 3.42, 0.18, 0.07
-    es_h = [at(t3 + r * (th + tg), th, x_h + 0.05, 3.3) for r in range(len(ti.TIMING))]
-    es_m = [at(t3 + r * (th + tg), th, x_m, 1.2) for r in range(len(ti.TIMING))]
+    # row 2: half-change point and width per cluster (share of genes with detectable E on top)
+    t2, th, tg = 2.02, 0.2, 0.07
+    es_h = [at(t2 + r * (th + tg), th, x_h + 0.05, 3.3) for r in range(len(ti.TIMING))]
+    es_m = [at(t2 + r * (th + tg), th, x_m, 1.2) for r in range(len(ti.TIMING))]
     ti.panel_timing(es_h, hs, order_h)
     ti.panel_timing(es_m, med, order_m)
     for ax in es_m:
         ax.set_ylabel("")
-    ti.letter(fig, es_h[0], "e", 0.35)
+    ti.letter(fig, es_h[0], "b", 0.35)
+
+    # row 3: cross-lineage correspondence and lineage markers
+    t3, h3 = 2.95, 0.68
+    c = at(t3, h3, 1.1, h3)
+    ti.panel_concordance(c, hs, irs)
+    d = at(t3 - 0.05, h3 + 0.25, 3.3, 1.5)
+    ti.panel_lineage_markers(d, [("HS", hs), ("IRS", irs)])
+    for ax, s, dx in ((c, "c", 0.45), (d, "d", 0.5)):
+        ti.letter(fig, ax, s, dx)
     save(fig, out, "figure_share_seq_clusters")
 
 
-def figure_details(root, tool, out):
+def figure_timing(root, tool, out):
     dataset = "share_seq"
     hs, irs = ti.load_set(root, dataset, tool, ti.HS), ti.load_set(root, dataset, tool, ti.IRS)
     ev = pa.one(root, pa.EVAL)
     sets = {t: {short: pa.load(ev, t, code) for code, _, short in pa.LINEAGES} for t in pa.TOOL_COL}
 
-    H = 2.65
+    H = 2.55
     fig = plt.figure(figsize=(W, H))
 
     def at(top, h, left, w):
         return fig.add_axes([left / W, 1 - (top + h) / H, w / W, h / H])
 
-    # row 1: known regulators, cross-lineage correspondence, lineage markers
-    t1, h1 = 0.28, 0.68
-    fs = [at(t1, h1, 0.42 + i * 1.0, 0.85) for i in range(len(ti.KNOWN))]
+    # row 1: cluster lags (expression-dominant clusters), known regulators
+    t1, h1 = 0.25, 0.68
+    a = at(t1, h1, 0.75, 1.5)
+    ti.panel_lags(a, [("HS", hs), ("IRS", irs)])
+    fs = [at(t1, h1, 3.25 + i * 1.0, 0.85) for i in range(len(ti.KNOWN))]
     ti.panel_known(fs, hs)
     h_ax = [plt.Line2D([], [], color=ti.AXC[m], lw=1.3) for m in ti.AXES] + \
         [plt.Line2D([], [], color="0.4", lw=0.8, ls=":")]
@@ -178,37 +205,27 @@ def figure_details(root, tool, out):
     fig.legend(h_ax, ["E", "P", "D", "$u_{1/2}$"], loc="upper center", ncol=4,
                bbox_to_anchor=(x_mid, 1 - (t1 + h1 + 0.24) / H), frameon=False, fontsize=LAB,
                handlelength=1.2, columnspacing=0.8, borderaxespad=0)
-    g = at(t1, h1, 2.85, h1)
-    ti.panel_concordance(g, hs, irs)
-    hm = at(t1 - 0.05, h1 + 0.25, 4.4, 1.5)
-    ti.panel_lineage_markers(hm, [("HS", hs), ("IRS", irs)])
-    for ax, s, dx in ((fs[0], "a", 0.4), (g, "b", 0.45), (hm, "c", 0.5)):
+    for ax, s, dx in ((a, "a", 0.7), (fs[0], "b", 0.4)):
         ti.letter(fig, ax, s, dx)
 
-    # row 2: robustness to the TI tool (Palantir)
-    t2, h2 = 1.55, 0.78
-    d = at(t2, h2, 0.42, 0.95)
+    # row 2: robustness to the TI tool (Palantir): pseudotime and cluster types
+    t2, h2 = 1.5, 0.78
+    c = at(t2, h2, 0.42, 0.95)
     pa.CELLTYPE_NAME["Hair Shaft-cuticle.cortex"] = "HS"
-    pa.panel_pseudotime(d, root)
-    d.title.set_fontsize(LAB - 1)
-    hd, ld = d.get_legend_handles_labels()                       # cell-type key outside the scatter, right of d
-    d.get_legend().remove()
-    d.legend(hd, ld, fontsize=LAB - 1.5, markerscale=3, frameon=False, loc="upper left",
+    pa.panel_pseudotime(c, root)
+    c.title.set_fontsize(LAB - 1)
+    hd, ld = c.get_legend_handles_labels()                       # cell-type key outside the scatter, right of c
+    c.get_legend().remove()
+    c.legend(hd, ld, fontsize=LAB - 1.5, markerscale=3, frameon=False, loc="upper left",
              bbox_to_anchor=(1.02, 1), handletextpad=0.05, borderaxespad=0, labelspacing=0.2, handlelength=0.8)
-    e = at(t2, h2, 2.35, 0.85)
-    pa.panel_genes(e, sets)
-    for t in e.texts:
-        t.set_fontsize(LAB - 1.5)
-    e.set_xlim(-0.6, 2.6)
-    e.get_legend().set_bbox_to_anchor((0.5, -0.22))
-    f = [at(t2 + 0.02, 0.6, 3.6 + i * 0.92, 0.6) for i in range(len(pa.LINEAGES))]
-    kap = pa.panel_types(f, sets)
-    for ax in f[1:]:
+    d = [at(t2 + 0.02, 0.6, 2.9 + i * 1.0, 0.6) for i in range(len(pa.LINEAGES))]
+    kap = pa.panel_types(d, sets)
+    for ax in d[1:]:
         ax.set_ylabel("")
     print("cluster types:", {k: (n, round(po, 3), round(kp, 3)) for k, (n, po, kp) in kap.items()})
-    for ax, s, dx in ((d, "d", 0.4), (e, "e", 0.42), (f[0], "f", 0.4)):
+    for ax, s, dx in ((c, "c", 0.4), (d[0], "d", 0.4)):
         ti.letter(fig, ax, s, dx)
-    save(fig, out, "figure_share_seq_details")
+    save(fig, out, "figure_share_seq_timing")
 
 
 def main(argv=None):
@@ -218,8 +235,9 @@ def main(argv=None):
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
+    figure_trajectory(a.root, a.tool, a.out)
     figure_clusters(a.root, a.tool, a.out)
-    figure_details(a.root, a.tool, a.out)
+    figure_timing(a.root, a.tool, a.out)
 
 
 if __name__ == "__main__":
