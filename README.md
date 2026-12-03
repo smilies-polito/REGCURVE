@@ -4,7 +4,7 @@ This repository stores the code and the analyses of the paper
 
 > **Joint Dynamics of Expression, Promoter and Distal Accessibility Along Differentiation Lineages**
 
-GRETA describes how a gene changes along a differentiation lineage by fitting, on the same lineage
+This project describes how a gene changes along a differentiation lineage by fitting, on the same lineage
 coordinate, three curves: gene expression ($E$), promoter accessibility ($P$) and distal accessibility
 ($D$). Together they form the portrait of the gene. Portraits are clustered, summarised by timing
 descriptors that tell when chromatin changes with respect to expression, and used to test whether
@@ -23,9 +23,9 @@ hyperparameters robustness check and preprocessing of the data.
 
 ## Data download
 
-GRETA is applied to the SHARE-seq profiles of late-anagen mouse skin by Ma et al. (2020), in which
+The analyses are applied to the SHARE-seq profiles of late-anagen mouse skin by Ma et al. (2020), in which
 gene expression (scRNA-seq) and chromatin accessibility (scATAC-seq) are measured in the same cells.
-The data are available from NCBI Gene Expression Omnibus (GEO) under series
+Data is available from NCBI Gene Expression Omnibus (GEO) under series
 [GSE140203](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE140203): the chromatin
 accessibility of the skin sample is in [GSM4156597](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSM4156597)
 and its gene expression in [GSM4156608](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSM4156608).

@@ -6,9 +6,11 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --partition=serics_gpu
 #
-# GRETA: every experiment of the paper, as one script. Lives next to the code folder:
-#     /home/lmartini/alessia/greta.sh      this script
-#     /home/lmartini/alessia/greta/        code, container/, output/, logs/
+# Every experiment of the paper, as one script. Run it from the code folder (greta/greta.sh) or
+# from a copy next to it:
+#     <root>/greta.sh      this script
+#     <root>/greta/        code, container/, output/, logs/
+# The code folder is found from the script's location; set PROJECT to override it.
 #
 # Usage (from anywhere; each step submits its own Slurm jobs and prints their ids):
 #     ./greta.sh <step> [dataset ...]       datasets: share_seq (default)
@@ -42,7 +44,9 @@
 set -uo pipefail
 SCRIPT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")
 [ -n "${SLURM_JOB_ID:-}" ] && SCRIPT=${GRETA_SCRIPT:-$SCRIPT}       # sbatch runs a copy of the script
-PROJECT=${PROJECT:-/home/lmartini/alessia/greta}
+HERE=$(dirname "$SCRIPT")
+[ -f "$HERE/lineage.py" ] && DEFAULT_PROJECT=$HERE || DEFAULT_PROJECT=$HERE/greta   # inside or next to the code
+PROJECT=${PROJECT:-$DEFAULT_PROJECT}
 BIND_ROOT=$(dirname "$PROJECT")
 CONTAINER=${CONTAINER:-$PROJECT/container/nc.sif}
 NJ=${SLURM_CPUS_PER_TASK:-16}
@@ -298,6 +302,6 @@ case "$STEP_ARG" in
         for s in preprocess ti domain fit sweep engines downstream chromatin figures; do
             submit_step "$s"; DEP=$IDS
         done ;;
-    "") sed -n '9,37p' "$SCRIPT"; exit 1 ;;
+    "") sed -n '9,39p' "$SCRIPT"; exit 1 ;;
     *)  submit_step "$STEP_ARG" ;;
 esac
